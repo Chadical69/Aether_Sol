@@ -9,9 +9,25 @@ fn tools() -> Decoder {
 }
 
 fn encode(decoder: &Decoder, dest: &Path, encoder: &str) {
+    // The bundled FFmpeg omits libavdevice, which provides the lavfi input.
+    // Generate the same tone as stereo PCM so the tests use only file demuxers.
+    const SAMPLE_RATE: u32 = 48_000;
+    const FRAMES: u32 = SAMPLE_RATE * 55 / 100;
+    let source_dir = tempfile::tempdir().expect("Create a PCM fixture directory");
+    let source = source_dir.path().join("tone.pcm");
+    let mut pcm = Vec::with_capacity(FRAMES as usize * 4);
+    for frame in 0..FRAMES {
+        let phase = std::f64::consts::TAU * 523.0 * f64::from(frame) / f64::from(SAMPLE_RATE);
+        let sample = ((i16::MAX as f64 / 8.0 * phase.sin()).round() as i16).to_le_bytes();
+        pcm.extend_from_slice(&sample);
+        pcm.extend_from_slice(&sample);
+    }
+    std::fs::write(&source, pcm).expect("Write stereo PCM fixture");
+
     let result = command(&decoder.ffmpeg)
-        .args(["-nostdin","-v","error","-y","-f","lavfi","-i","sine=frequency=523:duration=0.55:sample_rate=48000",
-            "-metadata","title=Aether Fixture","-metadata","artist=Test Artist","-metadata","album=Library Test",
+        .args(["-nostdin","-v","error","-y","-f","s16le","-ar",&SAMPLE_RATE.to_string(),"-ac","2","-i"])
+        .arg(&source)
+        .args(["-metadata","title=Aether Fixture","-metadata","artist=Test Artist","-metadata","album=Library Test",
             "-metadata","genre=Test","-metadata","lyrics=Embedded lyrics","-c:a",encoder,"-strict","-2"])
         .arg(dest).output().expect("FFmpeg can generate an audio fixture");
     assert!(result.status.success(), "{encoder}: {}",String::from_utf8_lossy(&result.stderr));
