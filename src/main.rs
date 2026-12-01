@@ -328,7 +328,7 @@ fn stage_files(app: &tauri::AppHandle, paths: impl IntoIterator<Item=PathBuf>) {
 }
 
 fn smoke() -> Cmd<()> {
-    let dir = std::env::var_os("AETHER_CODEC_DIR").map(PathBuf::from)
+    let dir = std::env::var_os("AETHER_CODEC_DIR").filter(|value| !value.is_empty()).map(PathBuf::from)
         .unwrap_or_else(|| codec_dir(std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).as_deref().unwrap_or(Path::new("."))));
     Decoder::at(&dir).check()?;
     let conn = database::open(Path::new(":memory:")).map_err(error)?;
