@@ -1,0 +1,199 @@
+name: Build and validate packages
+
+on:
+  workflow_call:
+    inputs:
+      release:
+        type: boolean
+        default: false
+    secrets:
+      WINDOWS_PFX:
+        required: false
+      WINDOWS_PFX_PASSWORD:
+        required: false
+      APPLE_CERTIFICATE:
+        required: false
+      APPLE_CERTIFICATE_PASSWORD:
+        required: false
+      APPLE_SIGNING_IDENTITY:
+        required: false
+      APPLE_ID:
+        required: false
+      APPLE_PASSWORD:
+        required: false
+      APPLE_TEAM_ID:
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: '1'
+  RUST_VERSION: '1.95.0'
+  TAURI_CLI_VERSION: '2.9.6'
+
+jobs:
+  compile:
+    name: ${{ matrix.package }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            target: x86_64-pc-windows-msvc
+            package: Windows-x64
+            bundle: nsis
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            package: Linux-x64
+            bundle: appimage
+          - os: macos-15
+            target: aarch64-apple-darwin
+            package: macOS-arm64
+            bundle: app
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.13.0'
+      - name: Derive artifact version
+        id: version
+        run: |
+          version="$(node scripts/check-version.mjs)"
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+      - name: Install Rust, Clippy, and target
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy --target "${{ matrix.target }}"
+          rustup default "$RUST_VERSION"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.npm
+            target
+          key: aether-cargo-v1-${{ matrix.target }}-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'tauri.conf.json') }}
+          restore-keys: aether-cargo-v1-${{ matrix.target }}-${{ env.RUST_VERSION }}-
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libwebkit2gtk-4.1-dev libxdo-dev libx11-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev libfuse2 file nasm xz-utils xvfb xauth dbus-x11
+      - name: Install macOS build dependencies
+        if: runner.os == 'macOS'
+        run: |
+          xcode-select -p
+          brew install nasm
+      - name: Verify Windows compiler and SDK
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $install = & $vswhere -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $install) { throw 'MSVC x64 build tools missing from the GitHub runner' }
+          'RUSTFLAGS=-C target-feature=+crt-static' >> $env:GITHUB_ENV
+      - uses: msys2/setup-msys2@v2
+        if: runner.os == 'Windows'
+        with:
+          msystem: MINGW64
+          update: true
+          install: mingw-w64-x86_64-gcc mingw-w64-x86_64-nasm make curl tar xz coreutils perl
+      - uses: actions/cache@v4
+        id: codec
+        with:
+          path: |
+            vendor/runtime
+            dist/Aether-FFmpeg-*-Source.tar.xz
+          key: aether-codec-v1-${{ matrix.os }}-${{ matrix.target }}-${{ hashFiles('scripts/build-ffmpeg.sh') }}
+      - name: Compile the FFmpeg tools on Windows
+        if: runner.os == 'Windows' && steps.codec.outputs.cache-hit != 'true'
+        shell: msys2 {0}
+        run: bash scripts/build-ffmpeg.sh
+      - name: Compile the FFmpeg tools on Unix
+        if: runner.os != 'Windows' && steps.codec.outputs.cache-hit != 'true'
+        run: bash scripts/build-ffmpeg.sh
+      - name: Verify the bundled tools
+        run: |
+          ./vendor/runtime/ffmpeg -version
+          ./vendor/runtime/ffprobe -version
+      - name: Resolve and provision Cargo dependency lock
+        run: |
+          if [ ! -f Cargo.lock ]; then cargo generate-lockfile; fi
+          cargo fetch --locked --target "${{ matrix.target }}"
+      - name: Lint and test on GitHub
+        run: |
+          export AETHER_CODEC_DIR="$PWD/vendor/runtime"
+          if [ "$RUNNER_OS" = Windows ]; then
+            export AETHER_CODEC_DIR="$(cygpath -aw "$AETHER_CODEC_DIR")"
+          fi
+          cargo clippy --locked --target "${{ matrix.target }}" --all-targets -- -D clippy::correctness
+          cargo test --locked --target "${{ matrix.target }}" --release
+          node --test tests/queue.test.mjs
+          node --input-type=module --check < ui/app.js
+      - name: Configure optional Windows signing
+        if: runner.os == 'Windows' && inputs.release
+        shell: pwsh
+        env:
+          WINDOWS_PFX: ${{ secrets.WINDOWS_PFX }}
+          WINDOWS_PFX_PASSWORD: ${{ secrets.WINDOWS_PFX_PASSWORD }}
+        run: |
+          if (-not $env:WINDOWS_PFX) { exit 0 }
+          $certPath = Join-Path $env:RUNNER_TEMP aether.pfx
+          [IO.File]::WriteAllBytes($certPath,[Convert]::FromBase64String($env:WINDOWS_PFX))
+          try {
+            $password = ConvertTo-SecureString $env:WINDOWS_PFX_PASSWORD -AsPlainText -Force
+            $certificate = Import-PfxCertificate -FilePath $certPath -Password $password -CertStoreLocation Cert:/CurrentUser/My
+            @{ bundle = @{ windows = @{ certificateThumbprint = $certificate.Thumbprint; digestAlgorithm = 'sha256'; timestampUrl = 'http://timestamp.digicert.com'; tsp = $true } } } | ConvertTo-Json -Depth 6 | Set-Content -Encoding utf8 signing.json
+          } finally { Remove-Item -LiteralPath $certPath }
+      - name: Build and bundle release mode
+        env:
+          APPLE_CERTIFICATE: ${{ runner.os == 'macOS' && inputs.release && secrets.APPLE_CERTIFICATE || '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ runner.os == 'macOS' && inputs.release && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
+          APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && inputs.release && secrets.APPLE_SIGNING_IDENTITY || '' }}
+          APPLE_ID: ${{ runner.os == 'macOS' && inputs.release && secrets.APPLE_ID || '' }}
+          APPLE_PASSWORD: ${{ runner.os == 'macOS' && inputs.release && secrets.APPLE_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ runner.os == 'macOS' && inputs.release && secrets.APPLE_TEAM_ID || '' }}
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: |
+          extra=()
+          if [ -f signing.json ]; then extra+=(--config signing.json); fi
+          if [ "$RUNNER_OS" = macOS ]; then
+            export APPLE_SIGNING_IDENTITY="${APPLE_SIGNING_IDENTITY:--}"
+          fi
+          for var in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID APPLE_SIGNING_IDENTITY; do
+            if [ -z "${!var}" ]; then unset "$var"; fi
+          done
+          npx --yes --package "@tauri-apps/cli@$TAURI_CLI_VERSION" tauri build --ci --target "${{ matrix.target }}" --bundles "${{ matrix.bundle }}" "${extra[@]}" -- --locked
+      - name: Package and smoke-test Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/package-windows.ps1 -Version '${{ steps.version.outputs.value }}'
+      - name: Package and smoke-test Unix
+        if: runner.os != 'Windows'
+        run: bash scripts/package-unix.sh '${{ matrix.target }}' '${{ steps.version.outputs.value }}'
+      - name: Upload verified packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: Aether-${{ steps.version.outputs.value }}-${{ matrix.package }}
+          path: |
+            dist/Aether-*.zip
+            dist/Aether-*.exe
+            dist/Aether-*.AppImage
+            dist/Aether-FFmpeg-*-Source.tar.xz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+      - name: Upload resolved Cargo.lock
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Aether-${{ steps.version.outputs.value }}-Cargo-Lock
+          path: Cargo.lock
+          if-no-files-found: error
+

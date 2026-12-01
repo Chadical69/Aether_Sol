@@ -1,0 +1,385 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod media;
+
+use aether::{audio::{self, Engine}, database::{self, Group, Search, Tags}, decoder::{executable, Decoder, Track}, dsp::Effects, library, lyrics, playlist};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::Serialize;
+use serde_json::Value;
+use std::{path::{Path, PathBuf}, sync::{mpsc::Sender, Mutex}};
+use tauri::{DragDropEvent, Emitter, Manager, State, WebviewEvent};
+
+struct App {
+    db: Mutex<Connection>,
+    db_path: PathBuf,
+    decoder: Decoder,
+    scan: Sender<library::Request>,
+    engine: Engine,
+    files: Mutex<Vec<String>>,
+}
+
+type Cmd<T> = Result<T, String>;
+fn error(e: impl std::fmt::Display) -> String { e.to_string() }
+fn codec_dir(resource: &Path) -> PathBuf {
+    let bundled = resource.join("codec");
+    if bundled.join(executable("ffmpeg")).is_file() { return bundled; }
+    #[cfg(target_os="linux")]
+    if let Some(appdir) = std::env::var_os("APPDIR") {
+        for name in ["Aether","aether"] {
+            let dir = Path::new(&appdir).join("usr").join("lib").join(name).join("codec");
+            if dir.join(executable("ffmpeg")).is_file() { return dir; }
+        }
+    }
+    #[cfg(target_os="macos")]
+    if let Ok(path) = std::env::current_exe() {
+        if let Some(contents) = path.parent().and_then(Path::parent) {
+            let dir = contents.join("Resources").join("codec");
+            if dir.join("ffmpeg").is_file() { return dir; }
+        }
+    }
+    std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.join("codec"))).unwrap_or(bundled)
+}
+
+async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Cmd<T> + Send + 'static) -> Cmd<T> {
+    tauri::async_runtime::spawn_blocking(work).await.map_err(error)?
+}
+
+#[derive(Serialize)]
+struct Init { roots: Vec<String>, prefs: Value, session: Value, playlists: Vec<playlist::Playlist>, favorites: Vec<i64>, files: Vec<String>, version: String }
+
+#[tauri::command]
+fn init(app: State<App>) -> Cmd<Init> {
+    let conn = app.db.lock().map_err(error)?;
+    let mut st = conn.prepare("SELECT id FROM favorites").map_err(error)?;
+    let favorites = st.query_map([], |r| r.get(0)).map_err(error)?.collect::<rusqlite::Result<Vec<_>>>().map_err(error)?;
+    Ok(Init { roots:library::roots(&conn).map_err(error)?, prefs:database::setting(&conn,"preferences").map_err(error)?,
+        session:database::setting(&conn,"session").map_err(error)?, playlists:playlist::list(&conn).map_err(error)?,
+        favorites, files:std::mem::take(&mut *app.files.lock().map_err(error)?), version:env!("CARGO_PKG_VERSION").into() })
+}
+
+#[tauri::command]
+fn pending_files(app: State<App>) -> Cmd<Vec<String>> { Ok(std::mem::take(&mut *app.files.lock().map_err(error)?)) }
+
+#[tauri::command]
+fn frontend_ready(app: tauri::AppHandle) {
+    if std::env::var_os("AETHER_UI_SMOKE_DIR").is_some() { app.exit(0); }
+}
+
+#[tauri::command]
+fn settings(app: State<App>, key: String, value: Value) -> Cmd<()> {
+    if !matches!(key.as_str(),"session"|"preferences") { return Err("Unknown setting".into()); }
+    database::put_setting(&*app.db.lock().map_err(error)?,&key,&value).map_err(error)
+}
+
+#[tauri::command]
+async fn browse(app: State<'_, App>, view: String, filter: String, text: String, sort: String, offset: u32) -> Cmd<Search> {
+    let db = app.db_path.clone();
+    blocking(move || {
+        let db = database::open(&db).map_err(error)?;
+        if view == "playlist" { return playlist::tracks(&db,filter.parse().map_err(error)?,&text,offset).map_err(error); }
+        database::query(&db,&view,&filter,&text,&sort,offset).map_err(error)
+    }).await
+}
+
+#[tauri::command]
+async fn groups(app: State<'_, App>, view: String, limit: u32, offset: u32) -> Cmd<Vec<Group>> {
+    let db = app.db_path.clone();
+    blocking(move || database::groups(&database::open(&db).map_err(error)?,&view,limit,offset).map_err(error)).await
+}
+
+#[tauri::command]
+async fn track_ids(app: State<'_, App>, view: String, filter: String, text: String, sort: String) -> Cmd<Vec<i64>> {
+    let db = app.db_path.clone();
+    blocking(move || {
+        let conn = database::open(&db).map_err(error)?;
+        if view == "playlist" { return playlist::ids(&conn,filter.parse().map_err(error)?).map_err(error); }
+        database::ids(&conn,&view,&filter,&text,&sort).map_err(error)
+    }).await
+}
+
+#[tauri::command]
+fn playlist_order(app: State<App>, id: i64, from: usize, to: Option<usize>) -> Cmd<()> {
+    playlist::move_or_remove(&mut *app.db.lock().map_err(error)?,id,from,to).map_err(error)
+}
+
+#[tauri::command]
+fn get_track(app: State<App>, id: i64) -> Cmd<Track> { database::track(&*app.db.lock().map_err(error)?,id).map_err(error) }
+
+#[tauri::command]
+async fn art(app: State<'_, App>, id: i64) -> Cmd<Option<String>> {
+    let decoder = app.decoder.clone();
+    let track = get_track(app,id)?;
+    blocking(move || {
+        let bytes = decoder.artwork(&track)?;
+        let kind = if bytes.starts_with(b"\xff\xd8") { "jpeg" } else if bytes.starts_with(b"\x89PNG") { "png" } else { return Ok(None); };
+        Ok(Some(format!("data:image/{kind};base64,{}",STANDARD.encode(bytes))))
+    }).await
+}
+
+#[tauri::command]
+async fn file_dialog(kind: String) -> Cmd<Vec<String>> {
+    blocking(move || {
+        let dialog = rfd::FileDialog::new();
+        let paths = match kind.as_str() {
+            "folders" => dialog.pick_folders(),
+            "playlist" => dialog.add_filter("M3U playlist", &["m3u","m3u8"]).pick_files(),
+            "audio" => dialog.pick_files(),
+            _ => return Err("Unknown file dialog".into()),
+        };
+        Ok(paths.unwrap_or_default().into_iter().filter_map(|p| p.into_os_string().into_string().ok()).collect())
+    }).await
+}
+
+#[tauri::command]
+fn add_root(app: State<App>, path: String) -> Cmd<Vec<String>> {
+    if !Path::new(&path).is_absolute() || !Path::new(&path).is_dir() { return Err("Select an accessible music folder".into()); }
+    let conn = app.db.lock().map_err(error)?;
+    let roots = library::roots(&conn).map_err(error)?;
+    if roots.iter().any(|old| Path::new(old).starts_with(&path) || Path::new(&path).starts_with(old)) {
+        if roots.contains(&path) { return Ok(roots); }
+        return Err("This folder overlaps a music folder already in the library".into());
+    }
+    conn.execute("INSERT INTO roots VALUES(?)",[&path]).map_err(error)?;
+    app.scan.send(library::Request::Refresh(Some(path))).map_err(error)?;
+    library::roots(&conn).map_err(error)
+}
+
+#[tauri::command]
+fn remove_root(app: State<App>, path: String) -> Cmd<Vec<String>> {
+    let mut conn = app.db.lock().map_err(error)?;
+    let tx = conn.transaction().map_err(error)?;
+    tx.execute("DELETE FROM tracks WHERE root=?",[&path]).map_err(error)?;
+    tx.execute("DELETE FROM roots WHERE path=?",[&path]).map_err(error)?;
+    tx.commit().map_err(error)?;
+    let _ = app.scan.send(library::Request::Changed(Vec::new()));
+    library::roots(&conn).map_err(error)
+}
+
+#[tauri::command]
+fn refresh(app: State<App>) -> Cmd<()> { app.scan.send(library::Request::Refresh(None)).map_err(error) }
+
+#[derive(Serialize)]
+struct Imported { ids: Vec<i64>, failures: Vec<String> }
+
+#[tauri::command]
+async fn import_files(app: State<'_, App>, paths: Vec<String>) -> Cmd<Imported> {
+    let db = app.db_path.clone();
+    let decoder = app.decoder.clone();
+    blocking(move || {
+        let conn = database::open(&db).map_err(error)?;
+        let mut result = Imported { ids:Vec::new(),failures:Vec::new() };
+        for path in paths {
+            let file = Path::new(&path);
+            if !file.is_file() { result.failures.push(format!("Unavailable file: {path}")); continue; }
+            match library::import(&conn,&decoder,file,"") { Ok(id) => result.ids.push(id), Err(e) => result.failures.push(e.to_string()) }
+        }
+        Ok(result)
+    }).await
+}
+
+#[tauri::command]
+fn favorite(app: State<App>, id: i64, value: bool) -> Cmd<()> {
+    let conn = app.db.lock().map_err(error)?;
+    conn.execute(if value {"INSERT OR IGNORE INTO favorites VALUES(?)"} else {"DELETE FROM favorites WHERE id=?"},[id]).map_err(error)?;
+    Ok(())
+}
+
+#[tauri::command]
+fn record(app: State<App>, id: i64) -> Cmd<()> {
+    app.db.lock().map_err(error)?.execute("INSERT INTO history VALUES(?,unixepoch()) ON CONFLICT(id) DO UPDATE SET played=excluded.played",[id]).map_err(error)?;
+    Ok(())
+}
+
+#[tauri::command]
+fn update_tags(app: State<App>, id: i64, tags: Tags) -> Cmd<Track> {
+    let mut conn = app.db.lock().map_err(error)?;
+    database::edit(&mut conn,id,tags).map_err(error)?;
+    database::track(&conn,id).map_err(error)
+}
+
+#[tauri::command]
+async fn get_lyrics(app: State<'_, App>, id: i64) -> Cmd<String> {
+    let db = app.db_path.clone();
+    let decoder = app.decoder.clone();
+    blocking(move || {
+        let conn = database::open(&db).map_err(error)?;
+        let track = database::track(&conn,id).map_err(error)?;
+        lyrics::read(&conn,&decoder,&track).map_err(error)
+    }).await
+}
+
+#[tauri::command]
+fn save_lyrics(app: State<App>, id: i64, text: String) -> Cmd<()> {
+    if text.len() > 500_000 { return Err("Lyrics are limited to 500 KB".into()); }
+    app.db.lock().map_err(error)?.execute("INSERT INTO lyric_overrides VALUES(?,?) ON CONFLICT(id) DO UPDATE SET text=excluded.text",params![id,text]).map_err(error)?;
+    Ok(())
+}
+
+#[tauri::command]
+fn playlists(app: State<App>) -> Cmd<Vec<playlist::Playlist>> { playlist::list(&*app.db.lock().map_err(error)?).map_err(error) }
+
+#[tauri::command]
+fn playlist_action(app: State<App>, action: String, id: Option<i64>, name: Option<String>, rule: Option<String>, tracks: Option<Vec<i64>>) -> Cmd<i64> {
+    let mut conn = app.db.lock().map_err(error)?;
+    if action == "create" { return playlist::create(&conn,name.as_deref().unwrap_or(""),rule.as_deref()).map_err(error); }
+    let id = id.ok_or("Select a playlist")?;
+    match action.as_str() {
+        "rename" => {
+            let name = name.as_deref().unwrap_or("").trim();
+            if name.is_empty() { return Err("Enter a playlist name".into()); }
+            conn.execute("UPDATE playlists SET name=? WHERE id=?",params![name,id]).map_err(error)?;
+        }
+        "delete" => { conn.execute("DELETE FROM playlists WHERE id=?",[id]).map_err(error)?; }
+        action @ ("replace" | "append") => {
+            let ids = tracks.ok_or("Select a track")?;
+            let editable = conn.query_row("SELECT rule IS NULL FROM playlists WHERE id=?",[id],|r| r.get::<_,bool>(0)).map_err(error)?;
+            if !editable { return Err("Smart playlists are populated by their search rule".into()); }
+            if action == "replace" { playlist::replace(&mut conn,id,&ids).map_err(error)?; }
+            else { for track in ids { playlist::append(&conn,id,track).map_err(error)?; } }
+        }
+        _ => return Err("Unknown playlist action".into()),
+    }
+    Ok(id)
+}
+
+#[tauri::command]
+async fn import_playlist(app: State<'_, App>, path: String) -> Cmd<i64> {
+    let db = app.db_path.clone(); let decoder = app.decoder.clone();
+    blocking(move || {
+        let mut conn = database::open(&db).map_err(error)?;
+        let path = Path::new(&path);
+        if path.metadata().map_err(error)?.len() > 8_000_000 { return Err("Playlist exceeds 8 MB".into()); }
+        let bytes = std::fs::read(path).map_err(error)?;
+        let text = String::from_utf8_lossy(&bytes);
+        let dir = path.parent().unwrap_or(Path::new("."));
+        let mut ids = Vec::new();
+        for entry in playlist::paths(&text,dir) {
+            if let Ok(id) = library::import(&conn,&decoder,&entry,"") { ids.push(id); }
+        }
+        if ids.is_empty() { return Err("No local audio files in this playlist could be opened".into()); }
+        let tx = conn.transaction().map_err(error)?;
+        let id = playlist::create(&tx,path.file_stem().and_then(|s| s.to_str()).unwrap_or("Imported playlist"),None).map_err(error)?;
+        for track in ids { playlist::append(&tx,id,track).map_err(error)?; }
+        tx.commit().map_err(error)?;
+        Ok(id)
+    }).await
+}
+
+#[tauri::command]
+async fn export_playlist(app: State<'_, App>, id: i64) -> Cmd<bool> {
+    let db = app.db_path.clone();
+    blocking(move || {
+        let conn = database::open(&db).map_err(error)?;
+        let name: String = conn.query_row("SELECT name FROM playlists WHERE id=?",[id],|r| r.get(0)).map_err(error)?;
+        let name: String = name.chars().map(|c| if "/\\:*?\"<>|".contains(c) || c.is_control() { '_' } else { c }).collect();
+        let Some(path) = rfd::FileDialog::new().add_filter("M3U8 playlist",&["m3u8"]).set_file_name(format!("{name}.m3u8")).save_file() else { return Ok(false); };
+        playlist::export(&conn,id,&path).map_err(error)?;
+        Ok(true)
+    }).await
+}
+
+#[tauri::command]
+fn play(app: State<App>, id: i64, offset: f64, device: Option<usize>, rate: Option<u32>, paused: bool, next_id: Option<i64>) -> Cmd<()> {
+    let conn = app.db.lock().map_err(error)?;
+    let track = database::track(&conn,id).map_err(error)?;
+    let next = next_id.and_then(|next| database::track(&conn,next).ok());
+    let offset = if track.duration > 0.1 { offset.clamp(0.0,track.duration-0.05) } else { offset.max(0.0) };
+    app.engine.play(track,offset,device,rate,paused,next)
+}
+
+#[tauri::command]
+fn successor(app: State<App>, id: Option<i64>) -> Cmd<()> {
+    let conn = app.db.lock().map_err(error)?;
+    app.engine.next(id.map(|id| database::track(&conn,id)).transpose().map_err(error)?);
+    Ok(())
+}
+
+#[tauri::command]
+fn pause(app: State<App>, paused: bool) { app.engine.pause(paused); }
+#[tauri::command]
+fn stop(app: State<App>) { app.engine.stop(); }
+#[tauri::command]
+fn volume(app: State<App>, value: f32) { app.engine.volume(value); }
+#[tauri::command]
+fn effects(app: State<App>, value: Effects, crossfade: f32) { app.engine.effects(value,crossfade); }
+#[tauri::command]
+fn playback(app: State<App>, visualize: bool) -> audio::Status { app.engine.status(visualize) }
+#[tauri::command]
+async fn devices() -> Cmd<Vec<audio::Device>> { blocking(|| Ok(audio::devices())).await }
+
+#[tauri::command]
+fn window_mode(window: tauri::WebviewWindow, mini: bool, top: bool) -> Cmd<()> {
+    let min = if mini {(430.0,234.0)} else {(790.0,620.0)};
+    window.set_min_size(Some(tauri::LogicalSize::new(min.0,min.1))).map_err(error)?;
+    let size = if mini {(480.0,260.0)} else {(1180.0,780.0)};
+    window.unmaximize().map_err(error)?;
+    window.set_size(tauri::LogicalSize::new(size.0,size.1)).map_err(error)?;
+    window.set_always_on_top(top).map_err(error)
+}
+
+#[tauri::command]
+fn top(window: tauri::WebviewWindow, value: bool) -> Cmd<()> { window.set_always_on_top(value).map_err(error) }
+
+fn stage_files(app: &tauri::AppHandle, paths: impl IntoIterator<Item=PathBuf>) {
+    let state = app.state::<App>();
+    state.files.lock().unwrap().extend(paths.into_iter().filter(|p| p.is_file()).filter_map(|p| p.into_os_string().into_string().ok()));
+    let _ = app.emit("files-arrived",());
+}
+
+fn smoke() -> Cmd<()> {
+    let dir = std::env::var_os("AETHER_CODEC_DIR").map(PathBuf::from)
+        .unwrap_or_else(|| codec_dir(std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).as_deref().unwrap_or(Path::new("."))));
+    Decoder::at(&dir).check()?;
+    let conn = database::open(Path::new(":memory:")).map_err(error)?;
+    let version: Option<String> = conn.query_row("SELECT sqlite_version()",[],|r| r.get(0)).optional().map_err(error)?;
+    if version.is_none() || !include_str!("../ui/index.html").contains("Aether") { return Err("Package initialization failed".into()); }
+    Ok(())
+}
+
+fn main() {
+    if std::env::args_os().any(|arg| arg == "--smoke-test") {
+        if let Err(e) = smoke() { eprintln!("{e}"); std::process::exit(1); }
+        return;
+    }
+    use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+    let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .setup(|app| {
+            let data = match std::env::var_os("AETHER_UI_SMOKE_DIR") {
+                Some(dir) => PathBuf::from(dir),
+                None => app.path().app_data_dir()?,
+            };
+            std::fs::create_dir_all(&data)?;
+            let db_path = data.join("library.db");
+            let conn = database::open(&db_path).map_err(|e| std::io::Error::other(e.to_string()))?;
+            let decoder = Decoder::at(&codec_dir(&app.path().resource_dir()?));
+            let handle = app.handle().clone();
+            let scan = library::start(db_path.clone(),decoder.clone(),move |update| { let _ = handle.emit("scan-status",update); });
+            let files = std::env::args_os().skip(1).map(PathBuf::from).filter(|p| p.is_file()).filter_map(|p| p.into_os_string().into_string().ok()).collect();
+            let engine = Engine::new(decoder.clone());
+            app.manage(App { db:Mutex::new(conn),db_path,decoder,scan,engine,files:Mutex::new(files) });
+            if std::env::var_os("AETHER_UI_SMOKE_DIR").is_none() { media::install(app.handle()); }
+            for (keys, action) in [("CommandOrControl+Shift+Space","toggle"),("CommandOrControl+Shift+Right","next"),("CommandOrControl+Shift+Left","previous")] {
+                let _ = app.global_shortcut().on_shortcut(keys,move |app,_,event| {
+                    if event.state == ShortcutState::Pressed { let _ = app.emit("transport-shortcut",action); }
+                });
+            }
+            Ok(())
+        })
+        .on_webview_event(|window,event| {
+            if let WebviewEvent::DragDrop(DragDropEvent::Drop { paths, .. }) = event {
+                stage_files(window.app_handle(),paths.iter().cloned());
+            }
+        })
+        .invoke_handler(tauri::generate_handler![init,pending_files,frontend_ready,settings,browse,groups,track_ids,playlist_order,get_track,art,file_dialog,add_root,remove_root,refresh,import_files,
+            favorite,record,update_tags,get_lyrics,save_lyrics,playlists,playlist_action,import_playlist,export_playlist,play,successor,pause,stop,volume,effects,
+            playback,devices,window_mode,top,media::media_state]);
+    builder.build(tauri::generate_context!()).expect("Failed to initialize Aether").run(|_app,_event| {
+        #[cfg(target_os="macos")]
+        if let tauri::RunEvent::Opened { urls } = _event {
+            stage_files(_app,urls.into_iter().filter_map(|url| url.to_file_path().ok()));
+        }
+    });
+}
+

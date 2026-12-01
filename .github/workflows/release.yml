@@ -1,0 +1,51 @@
+name: Release Aether
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aether-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    uses: ./.github/workflows/platform.yml
+    with:
+      release: true
+    secrets: inherit
+  publish:
+    needs: build
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: collected
+      - name: Verify artifact inventory and publish
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          mkdir release
+          for suffix in Windows-x64-Portable.zip Windows-x64-Setup.exe Linux-x64.AppImage macOS-arm64.zip; do
+            name="Aether-$version-$suffix"
+            mapfile -t matches < <(find collected -type f -name "$name")
+            [[ ${#matches[@]} -eq 1 && -s "${matches[0]}" ]]
+            cp "${matches[0]}" release/
+          done
+          mapfile -t sources < <(find collected -type f -name 'Aether-FFmpeg-*-Source.tar.xz' | sort)
+          [[ ${#sources[@]} -eq 3 ]]
+          for item in "${sources[@]}"; do cmp "${sources[0]}" "$item"; done
+          cp "${sources[0]}" release/
+          (cd release && sha256sum Aether-* > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --title "Aether $version" --notes "This release includes FFmpeg tools licensed under LGPL 2.1 or later. The exact FFmpeg source archive is attached." release/*
+          gh release edit "$GITHUB_REF_NAME" --draft=false
+

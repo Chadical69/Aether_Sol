@@ -1,0 +1,10 @@
+{
+  "identifier": "main",
+  "description": "Main player window",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:default"
+  ]
+}

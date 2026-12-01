@@ -1,0 +1,356 @@
+use crate::{decoder::{Decoder, Track}, dsp::{Effects, Processor}};
+use cpal::{traits::{DeviceTrait, HostTrait, StreamTrait}, FromSample, Sample, SampleFormat, SizedSample, Stream, StreamConfig};
+use rtrb::{Consumer, Producer, RingBuffer};
+use serde::Serialize;
+use std::{collections::VecDeque, io::{ErrorKind, Read}, process::{Child, ChildStdout}, sync::{atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed}, mpsc, Arc, Mutex}, thread, time::Duration};
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Device { pub index: usize, pub name: String, pub rate: u32, pub depth: u16, pub channels: u16 }
+
+pub fn devices() -> Vec<Device> {
+    cpal::default_host().output_devices().ok().into_iter().flatten().enumerate()
+        .filter_map(|(index, dev)| describe(&dev, index).ok()).collect()
+}
+
+fn describe(dev: &cpal::Device, index: usize) -> Result<Device, String> {
+    let config = dev.default_output_config().map_err(|e| e.to_string())?;
+    Ok(Device { index, name: dev.name().unwrap_or_else(|_| "Audio device".into()), rate: config.sample_rate().0,
+        depth: (config.sample_format().sample_size() * 8) as u16, channels: config.channels() })
+}
+
+#[derive(Clone, Default)]
+struct Control {
+    effects: Effects,
+    revision: u64,
+    next: Option<Track>,
+    crossfade: f32,
+}
+
+struct Shared {
+    paused: AtomicBool,
+    volume: AtomicU32,
+    stop: AtomicBool,
+    eof: AtomicBool,
+    done: AtomicBool,
+    active_id: AtomicU64,
+    transition: AtomicU64,
+    position_ms: AtomicU64,
+    wave_head: AtomicU64,
+    wave: [AtomicU32; 256],
+    error: Mutex<Option<String>>,
+    device: Mutex<Option<Device>>,
+    control: Mutex<Control>,
+}
+
+impl Shared {
+    fn new() -> Self {
+        Self {
+            paused: AtomicBool::new(false), volume: AtomicU32::new(0.8_f32.to_bits()), stop: AtomicBool::new(false),
+            eof: AtomicBool::new(false), done: AtomicBool::new(false), active_id: AtomicU64::new(0), transition: AtomicU64::new(0),
+            position_ms: AtomicU64::new(0), wave_head: AtomicU64::new(0), wave: std::array::from_fn(|_| AtomicU32::new(0)),
+            error: Mutex::new(None), device: Mutex::new(None), control: Mutex::new(Control::default()),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Frame { lr: [f32; 2], id: u64, sequence: u64, ms: u64 }
+
+#[derive(Serialize)]
+pub struct Status {
+    id: u64,
+    transition: u64,
+    position: f64,
+    paused: bool,
+    ended: bool,
+    error: Option<String>,
+    output: Option<Device>,
+    wave: Vec<f32>,
+}
+
+enum Request { Play(Arc<Shared>, Track, f64, Option<usize>, Option<u32>), Stop }
+
+pub struct Engine {
+    tx: mpsc::Sender<Request>,
+    current: Arc<Mutex<Arc<Shared>>>,
+    settings: Mutex<Control>,
+    volume: AtomicU32,
+}
+
+impl Engine {
+    pub fn new(decoder: Decoder) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let current = Arc::new(Mutex::new(Arc::new(Shared::new())));
+        thread::spawn(move || {
+            let mut output = None;
+            while let Ok(request) = rx.recv() {
+                output.take();
+                if let Request::Play(shared, track, offset, device, rate) = request {
+                    if shared.stop.load(Relaxed) { continue; }
+                    match start(&decoder, &shared, track, offset, device, rate) {
+                        Ok(stream) => output = Some(stream),
+                        Err(error) => { *shared.error.lock().unwrap() = Some(error); shared.done.store(true, Relaxed); }
+                    }
+                }
+            }
+        });
+        Self { tx, current, settings: Mutex::new(Control::default()), volume: AtomicU32::new(0.8_f32.to_bits()) }
+    }
+
+    pub fn play(&self, track: Track, offset: f64, device: Option<usize>, rate: Option<u32>, paused: bool, next: Option<Track>) -> Result<(), String> {
+        let mut current = self.current.lock().unwrap();
+        current.stop.store(true, Relaxed);
+        let shared = Shared::new();
+        let mut control = self.settings.lock().unwrap().clone();
+        control.next = next;
+        *shared.control.lock().unwrap() = control;
+        shared.volume.store(self.volume.load(Relaxed), Relaxed);
+        shared.active_id.store(track.id as u64, Relaxed);
+        shared.paused.store(paused, Relaxed);
+        shared.position_ms.store((offset * 1000.0) as u64, Relaxed);
+        let shared = Arc::new(shared);
+        *current = Arc::clone(&shared);
+        self.tx.send(Request::Play(shared,track,offset,device,rate)).map_err(|e| e.to_string())
+    }
+    pub fn stop(&self) {
+        let mut current = self.current.lock().unwrap();
+        current.stop.store(true, Relaxed);
+        *current = Arc::new(Shared::new());
+        let _ = self.tx.send(Request::Stop);
+    }
+    pub fn pause(&self, value: bool) { self.current.lock().unwrap().paused.store(value, Relaxed); }
+    pub fn volume(&self, value: f32) {
+        let value = value.clamp(0.0,1.0).to_bits();
+        self.volume.store(value,Relaxed);
+        self.current.lock().unwrap().volume.store(value,Relaxed);
+    }
+    pub fn effects(&self, effects: Effects, crossfade: f32) {
+        let current = self.current.lock().unwrap();
+        let mut settings = self.settings.lock().unwrap();
+        settings.effects = effects;
+        settings.crossfade = crossfade.clamp(0.0, 8.0);
+        settings.revision = settings.revision.wrapping_add(1);
+        let mut running = current.control.lock().unwrap();
+        running.effects = settings.effects.clone();
+        running.crossfade = settings.crossfade;
+        running.revision = settings.revision;
+    }
+    pub fn next(&self, track: Option<Track>) { self.current.lock().unwrap().control.lock().unwrap().next = track; }
+    pub fn status(&self, visualize: bool) -> Status {
+        let shared = self.current.lock().unwrap().clone();
+        let error = shared.error.lock().unwrap().clone();
+        let output = shared.device.lock().unwrap().clone();
+        let head = shared.wave_head.load(Relaxed) as usize;
+        let wave = if visualize { (0..256).map(|i| f32::from_bits(shared.wave[(head + i) % 256].load(Relaxed))).collect() } else { Vec::new() };
+        Status { id:shared.active_id.load(Relaxed), transition:shared.transition.load(Relaxed),
+            position:shared.position_ms.load(Relaxed) as f64 / 1000.0, paused:shared.paused.load(Relaxed),
+            ended:shared.done.load(Relaxed),error,output,wave }
+    }
+}
+
+fn start(decoder: &Decoder, shared: &Arc<Shared>, track: Track, offset: f64, index: Option<usize>, requested_rate: Option<u32>) -> Result<Stream, String> {
+    let host = cpal::default_host();
+    let dev = match index {
+        Some(index) => host.output_devices().map_err(|e| e.to_string())?.nth(index),
+        None => host.default_output_device(),
+    }.ok_or("No audio output device is available")?;
+    let mut supported = dev.default_output_config().map_err(|e| e.to_string())?;
+    if let Some(rate) = requested_rate {
+        let format = supported.sample_format();
+        let channels = supported.channels();
+        if let Ok(mut configs) = dev.supported_output_configs() {
+            if let Some(config) = configs.find(|c| c.channels() == channels && c.sample_format() == format && c.min_sample_rate().0 <= rate && c.max_sample_rate().0 >= rate) {
+                supported = config.with_sample_rate(cpal::SampleRate(rate));
+            }
+        }
+    }
+    let rate = supported.sample_rate().0;
+    let format = supported.sample_format();
+    let config: StreamConfig = supported.into();
+    *shared.device.lock().unwrap() = Some(Device { index:index.unwrap_or_default(),name:dev.name().unwrap_or_else(|_| "Audio device".into()),rate,
+        depth:(format.sample_size()*8) as u16,channels:config.channels });
+    let (producer, consumer) = RingBuffer::new((rate as usize / 2).max(512));
+    let stream = match format {
+        SampleFormat::F32 => output::<f32>(&dev,&config,consumer,shared),
+        SampleFormat::F64 => output::<f64>(&dev,&config,consumer,shared),
+        SampleFormat::I8 => output::<i8>(&dev,&config,consumer,shared),
+        SampleFormat::I16 => output::<i16>(&dev,&config,consumer,shared),
+        SampleFormat::I32 => output::<i32>(&dev,&config,consumer,shared),
+        SampleFormat::I64 => output::<i64>(&dev,&config,consumer,shared),
+        SampleFormat::U8 => output::<u8>(&dev,&config,consumer,shared),
+        SampleFormat::U16 => output::<u16>(&dev,&config,consumer,shared),
+        SampleFormat::U32 => output::<u32>(&dev,&config,consumer,shared),
+        SampleFormat::U64 => output::<u64>(&dev,&config,consumer,shared),
+        _ => return Err(format!("Unsupported device sample format: {format:?}")),
+    }?;
+    stream.play().map_err(|e| e.to_string())?;
+    let shared = Arc::clone(shared);
+    let decoder = decoder.clone();
+    thread::spawn(move || {
+        if let Err(error) = fill(producer, &decoder, &shared, track, rate, offset) {
+            *shared.error.lock().unwrap() = Some(error);
+        }
+        shared.eof.store(true, Relaxed);
+    });
+    Ok(stream)
+}
+
+fn output<T: SizedSample + FromSample<f32>>(device: &cpal::Device, config: &StreamConfig, mut consumer: Consumer<Frame>, shared: &Arc<Shared>) -> Result<Stream, String> {
+    let shared = Arc::clone(shared);
+    let errors = Arc::clone(&shared);
+    let channels = usize::from(config.channels);
+    let mut phase = 0_u8;
+    let mut head = 0_usize;
+    device.build_output_stream(config, move |out: &mut [T], _| {
+        if shared.stop.load(Relaxed) || shared.paused.load(Relaxed) {
+            out.fill(T::EQUILIBRIUM);
+            return;
+        }
+        let power = f32::from_bits(shared.volume.load(Relaxed));
+        let mut clock = None;
+        for target in out.chunks_mut(channels) {
+            let Ok(frame) = consumer.pop() else {
+                target.fill(T::EQUILIBRIUM);
+                if shared.eof.load(Relaxed) { shared.done.store(true, Relaxed); }
+                continue;
+            };
+            write_frame(target, frame.lr, power);
+            phase = phase.wrapping_add(1);
+            if phase % 4 == 0 {
+                shared.wave[head % 256].store(((frame.lr[0] + frame.lr[1]) * 0.5).to_bits(),Relaxed);
+                head = head.wrapping_add(1);
+            }
+            clock = Some(frame);
+        }
+        if let Some(frame) = clock {
+            shared.active_id.store(frame.id,Relaxed);
+            shared.position_ms.store(frame.ms,Relaxed);
+            shared.transition.store(frame.sequence,Relaxed);
+            shared.wave_head.store(head as u64,Relaxed);
+        }
+    }, move |error| {
+        *errors.error.lock().unwrap() = Some(format!("Audio output failed: {error}"));
+        errors.done.store(true,Relaxed);
+        errors.stop.store(true,Relaxed);
+    }, None).map_err(|e| e.to_string())
+}
+
+pub fn write_frame<T: Sample + FromSample<f32>>(target: &mut [T], lr: [f32; 2], volume: f32) {
+    if target.len() == 1 { target[0] = T::from_sample((lr[0] + lr[1]) * 0.5 * volume); }
+    if target.len() >= 2 {
+        target[0] = T::from_sample(lr[0] * volume);
+        target[1] = T::from_sample(lr[1] * volume);
+        target[2..].fill(T::EQUILIBRIUM);
+    }
+}
+
+struct Reader {
+    child: Child,
+    stdout: ChildStdout,
+    block: [u8; 8192],
+    cursor: usize,
+    len: usize,
+}
+
+impl Reader {
+    fn open(decoder: &Decoder, track: &Track, offset: f64, rate: u32, speed: f32) -> Result<Self,String> {
+        let mut child = decoder.pcm(track,offset,rate,speed)?;
+        let stdout = child.stdout.take().ok_or("Decoder output could not be opened")?;
+        Ok(Self { child, stdout, block:[0;8192], cursor:0, len:0 })
+    }
+    fn frame(&mut self) -> Result<Option<[f32; 2]>,String> {
+        if self.cursor == self.len {
+            self.len = 0;
+            self.cursor = 0;
+            while self.len < 8 || self.len % 8 != 0 {
+                match self.stdout.read(&mut self.block[self.len..]) {
+                    Ok(0) if self.len == 0 => return Ok(None),
+                    Ok(0) => return Err("Truncated audio stream".into()),
+                    Ok(n) => self.len += n,
+                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(e.to_string()),
+                }
+            }
+        }
+        let read = |i| f32::from_le_bytes(self.block[i..i+4].try_into().unwrap());
+        let frame = [read(self.cursor),read(self.cursor+4)];
+        self.cursor += 8;
+        Ok(Some(frame))
+    }
+}
+
+impl Drop for Reader {
+    fn drop(&mut self) { let _ = self.child.kill(); let _ = self.child.wait(); }
+}
+
+fn send(producer: &mut Producer<Frame>, shared: &Shared, frame: Frame) -> bool {
+    while !shared.stop.load(Relaxed) {
+        if producer.push(frame).is_ok() { return true; }
+        thread::sleep(Duration::from_millis(4));
+    }
+    false
+}
+
+fn fill(mut producer: Producer<Frame>, decoder: &Decoder, shared: &Shared, mut track: Track, rate: u32, mut offset: f64) -> Result<(), String> {
+    let mut settings = shared.control.lock().unwrap().clone();
+    let mut source = Reader::open(decoder,&track,offset,rate,settings.effects.speed)?;
+    let mut initial_frames = 0;
+    for sequence in 0.. {
+        let speed = settings.effects.speed.clamp(0.5,2.0);
+        let mut processor = Processor::new(settings.effects.clone(),rate,track.replay_gain);
+        let mut index = initial_frames;
+        let mut tail = VecDeque::new();
+        let mut tail_limit = 0;
+        while let Some(lr) = source.frame()? {
+            if shared.stop.load(Relaxed) { return Ok(()); }
+            if index % 512 == 0 || index == initial_frames {
+                let live = shared.control.lock().unwrap();
+                if settings.revision != live.revision {
+                    settings.revision = live.revision;
+                    settings.effects = live.effects.clone();
+                    processor = Processor::new(settings.effects.clone(),rate,track.replay_gain);
+                }
+                tail_limit = if live.next.is_some() && track.duration > 0.0 &&
+                    offset + (index as f64 / rate as f64) * f64::from(speed) >= track.duration - f64::from(live.crossfade) * f64::from(speed) - 0.04 {
+                    (live.crossfade * rate as f32) as usize
+                } else { 0 };
+            }
+            let position = offset + (index as f64 / rate as f64) * f64::from(speed);
+            let frame = Frame { lr:processor.frame(lr,position,track.duration),id:track.id as u64,sequence,ms:(position*1000.0) as u64 };
+            index += 1;
+            tail.push_back(frame);
+            while tail.len() > tail_limit {
+                if !send(&mut producer,shared,tail.pop_front().unwrap()) { return Ok(()); }
+            }
+        }
+        if !source.child.wait().map_err(|e| e.to_string())?.success() || index == 0 {
+            return Err(format!("Could not decode {}",track.title));
+        }
+        let anticipated = { shared.control.lock().unwrap().next.take() };
+        let Some(next) = anticipated else {
+            for frame in tail { if !send(&mut producer,shared,frame) { return Ok(()); } }
+            return Ok(());
+        };
+        settings = shared.control.lock().unwrap().clone();
+        let mut next_source = Reader::open(decoder,&next,0.0,rate,settings.effects.speed)?;
+        let length = tail.len().max(1) as f32;
+        let mut incoming = Processor::new(settings.effects.clone(),rate,next.replay_gain);
+        initial_frames = 0;
+        for (i, mut frame) in tail.into_iter().enumerate() {
+            if let Some(lr) = next_source.frame()? {
+                let blend = (i+1) as f32 / length;
+                let lr = incoming.frame(lr, i as f64 / rate as f64 * f64::from(settings.effects.speed), next.duration);
+                for (ch, value) in lr.into_iter().enumerate() {
+                    frame.lr[ch] = (frame.lr[ch]*(1.0-blend).sqrt() + value*blend.sqrt()).clamp(-1.0,1.0);
+                }
+                initial_frames += 1;
+            }
+            if !send(&mut producer,shared,frame) { return Ok(()); }
+        }
+        source = next_source;
+        track = next;
+        offset = 0.0;
+    }
+    Ok(())
+}
+
