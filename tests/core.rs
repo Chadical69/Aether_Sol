@@ -54,9 +54,15 @@ fn detect_and_decode_bundled_audio() {
     let mp3 = temp.path().join("silence.mp3");
     std::fs::write(&mp3,frame.repeat(20)).unwrap();
     validate_decode(&decoder,&mp3,"mp3");
+
+    let mislabeled = temp.path().join("wav-with-flac-extension.flac");
+    std::fs::copy(temp.path().join("fixture.wav"),&mislabeled).unwrap();
+    validate_decode(&decoder,&mislabeled,"pcm_s24le");
+
     let damaged = temp.path().join("damaged.flac");
     std::fs::write(&damaged,b"this is not a valid audio file").unwrap();
-    assert!(decoder.probe(&damaged).is_err());
+    let error = decoder.probe(&damaged).expect_err("A recognized extension alone does not make a file playable");
+    assert!(error.starts_with("Unsupported or damaged file"), "{error}");
 }
 
 fn validate_decode(decoder: &Decoder, dest: &Path, codec: &str) {

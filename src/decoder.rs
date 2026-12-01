@@ -57,14 +57,24 @@ impl Decoder {
     }
 
     pub fn probe(&self, path: &Path) -> Result<Track, String> {
+        let invalid_audio = || format!("Unsupported or damaged file: {}", path.display());
         let result = command(&self.ffprobe).args(["-v", "error", "-protocol_whitelist", "file,pipe", "-show_streams", "-show_format", "-of", "json"])
             .arg(path).output().map_err(|e| format!("Decoder unavailable: {e}"))?;
         if !result.status.success() {
-            return Err(format!("Unsupported or damaged file: {}", path.display()));
+            return Err(invalid_audio());
         }
         let info: Value = serde_json::from_slice(&result.stdout).map_err(|e| e.to_string())?;
         let streams = info["streams"].as_array().ok_or("No audio stream")?;
         let audio = streams.iter().find(|s| s["codec_type"] == "audio").ok_or("No audio stream")?;
+        let number = |value: &Value| value.as_u64().or_else(|| value.as_str()?.parse().ok()).unwrap_or(0);
+        let codec = audio["codec_name"].as_str()
+            .filter(|name| !matches!(*name, "" | "unknown" | "none"))
+            .ok_or_else(invalid_audio)?;
+        let sample_rate = u32::try_from(number(&audio["sample_rate"])).unwrap_or(0);
+        // A demuxer can report a stream based on the extension without finding audio parameters.
+        if sample_rate == 0 || number(&audio["channels"]) == 0 {
+            return Err(invalid_audio());
+        }
         let format = &info["format"];
         let mut tags = BTreeMap::new();
         for source in [&format["tags"], &audio["tags"]] {
@@ -76,7 +86,6 @@ impl Decoder {
         }
         let tag = |key: &str| tags.get(key).copied().unwrap_or("");
         let title = match tag("title").trim() { "" => path.file_stem().and_then(|s| s.to_str()).unwrap_or("Untitled"), value => value };
-        let number = |v: &Value| v.as_u64().or_else(|| v.as_str()?.parse().ok()).unwrap_or(0);
         let duration = [audio, format].iter().find_map(|v| v["duration"].as_str()?.parse::<f64>().ok()).filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(0.0);
         let mut depth = number(&audio["bits_per_raw_sample"]);
         if depth == 0 { depth = number(&audio["bits_per_sample"]); }
@@ -86,8 +95,8 @@ impl Decoder {
             year: tag("date").chars().take(4).collect(), track: tag("track").split('/').next().unwrap_or("").parse().unwrap_or(0),
             disc: tag("disc").split('/').next().unwrap_or("").parse().unwrap_or(0), duration,
             bitrate: if number(&audio["bit_rate"]) == 0 { number(&format["bit_rate"]) } else { number(&audio["bit_rate"]) },
-            sample_rate: number(&audio["sample_rate"]) as u32,
-            bit_depth: depth as u32, codec: audio["codec_name"].as_str().unwrap_or("unknown").into(),
+            sample_rate,
+            bit_depth: depth as u32, codec: codec.into(),
             artwork: streams.iter().any(|s| s["disposition"]["attached_pic"] == 1),
             replay_gain: tag("replaygain_track_gain").split_whitespace().next().and_then(|s| s.parse::<f32>().ok()).filter(|x| x.is_finite()).unwrap_or(0.0),
         })
