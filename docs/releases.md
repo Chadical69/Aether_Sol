@@ -11,7 +11,7 @@ The release matrix targets Windows x64 with NSIS and a portable ZIP, Ubuntu x64 
 3. Create and push the matching tag, for example `v0.1.0`. GitHub runs the same matrix and rechecks its packages.
 4. When all jobs and inventory checks pass, the workflow creates a draft, attaches all four packages, the exact FFmpeg archive, and `SHA256SUMS.txt`, then publishes the release. If uploading fails, check for a draft before rerunning the publish job.
 
-For an update that invalidates the checked-in lock, remove that file in the update branch, run CI, and commit the replacement from the successful run. The selected Rust and Tauri CLI versions are pinned in the reusable workflow. The hosted OS package repositories and Tauri's bundle tooling can change independently of those pins.
+For an update that invalidates the checked-in lock, remove that file in the update branch, run CI, and commit the replacement from the successful run. This includes the first update to the Tauri dependency pins if the repository already has a lockfile from an earlier revision. The reusable workflow prints the selected Tauri desktop runtime dependencies before compiling. Update the coordinated Tauri pins in `Cargo.toml` together when upgrading the desktop runtime. The selected Rust and Tauri CLI versions are pinned in the reusable workflow. The hosted OS package repositories and Tauri's bundle tooling can change independently of those pins.
 
 ## Optional signing
 

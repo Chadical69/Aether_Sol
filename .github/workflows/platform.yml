@@ -80,6 +80,11 @@ jobs:
             target
           key: aether-cargo-v1-${{ matrix.target }}-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'tauri.conf.json') }}
           restore-keys: aether-cargo-v1-${{ matrix.target }}-${{ env.RUST_VERSION }}-
+      - name: Resolve and inspect Cargo dependencies
+        run: |
+          if [ ! -f Cargo.lock ]; then cargo generate-lockfile; fi
+          cargo fetch --locked --target "${{ matrix.target }}"
+          cargo tree --locked --target "${{ matrix.target }}" -p tauri-runtime-wry --depth 1
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
         run: |
@@ -122,10 +127,6 @@ jobs:
         run: |
           ./vendor/runtime/ffmpeg -version
           ./vendor/runtime/ffprobe -version
-      - name: Resolve and provision Cargo dependency lock
-        run: |
-          if [ ! -f Cargo.lock ]; then cargo generate-lockfile; fi
-          cargo fetch --locked --target "${{ matrix.target }}"
       - name: Lint and test on GitHub
         run: |
           export AETHER_CODEC_DIR="$PWD/vendor/runtime"
