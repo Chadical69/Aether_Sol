@@ -1,6 +1,8 @@
 import { icon, fillIcons } from './icons.js';
 import { Queue } from './queue.js';
 import { draw } from './visualizer.js';
+import { activeLyric, parseLyrics } from './lyrics.js';
+import { bands, parseAutoEqIndex, parseEqualizer } from './equalizer.js';
 
 const $ = (selector, node = document) => node.querySelector(selector);
 const $$ = (selector, node = document) => [...node.querySelectorAll(selector)];
@@ -22,7 +24,7 @@ const eqPresets = {
   Jazz:[4,3,1,2,-1,-1,0,1,3,4], Classical:[4,3,2,1,-1,-1,0,2,3,4],
   Electronic:[5,4,1,0,-2,1,1,2,4,5], 'Bass Boost':[7,5,4,2,0,0,0,0,0,0], Vocal:[-2,-1,0,2,4,4,3,1,-1,-2]
 };
-const defaultFx = { eq:[...eqPresets.Flat], preamp:0, bass:0, width:1, balance:0, surround:0, replay_gain:false, fade_in:0, fade_out:0, speed:1 };
+const defaultFx = { eq:[...eqPresets.Flat], filters:[], preamp:0, bass:0, width:1, balance:0, surround:0, replay_gain:false, fade_in:0, fade_out:0, speed:1 };
 const defaults = { theme:'midnight', accent:'#e4ab68', volume:0.8, device:null, rate:null, crossfade:0, fx:defaultFx,
   top:false, notifications:false, visual:'bars', metadata:'off', presets:{}, eqName:'Flat' };
 let prefs = {...defaults, fx:{...defaultFx}};
@@ -30,6 +32,9 @@ let roots = [], playlists = [], favorites = new Set(), devices = [];
 let track = null, position = 0, playing = false, running = false, draggingSeek = false;
 let queue = new Queue(), bufferedNext = -1, transition = 0, transportRevision = 0;
 let version = '', scanStatus = '', lyricText = '', timed = [], nowPanel = 'lyrics', mini = false, sleepTimer;
+let followLyrics = true, lyricRequest = 0;
+let autoeqCatalog, autoeqLoading = false, autoeqDownloading = false;
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 let current = { view:'home', filter:'', offset:0 }, nav = [current], navIndex = 0, revision = 0;
 let recentRows = [], rowSource = { view:'songs',filter:'',text:'',sort:'recent' }, sort = 'recent';
 let saveTimer, searchTimer, toastTimer, lastSaved = 0, lastError = '';
@@ -256,19 +261,40 @@ async function queuePage() {
     rows(await queueRows(),'queue',current.offset) + pager(current.offset,queue.items.length);
 }
 function lyricDisplay() {
-  if (!lyricText) return '<p class="muted">No lyrics for this track.</p>';
-  if (!timed.length) return `<p>${esc(lyricText)}</p>`;
-  return timed.map((line,i) => `<button type="button" class="lyric-line" data-action="seek-lyric" data-index="${i}">${esc(line.text) || '&nbsp;'}</button>`).join('');
+  let content = '<p class="muted">No lyrics for this track.</p>';
+  if (timed.length) {
+    content = timed.map((line,i) => `<button type="button" class="lyric-line" data-action="seek-lyric" data-index="${i}"${line.text ? '' : ` aria-label="Seek to ${time(line.at)}"`}><span>${esc(line.text) || '&nbsp;'}</span></button>`).join('');
+  } else if (lyricText) {
+    content = `<p>${esc(lyricText)}</p>`;
+  }
+  const follow = timed.length ? button('Follow playback','follow-lyrics','visual','soft',`aria-pressed="${followLyrics}"`) : '';
+  return `<div class="lyrics" id="lyrics" tabindex="0" role="region" aria-label="Lyrics"${timed.length ? ' data-timed' : ''}>${content}</div>
+    <div class="toolbar">${follow}${button('Edit lyrics','edit-lyrics','more')}</div>`;
 }
 function loadLyrics(text) {
   lyricText = text;
-  timed = [];
-  const offset = Number(text.match(/\[offset:([+-]?\d+)\]/i)?.[1] || 0) / 1000;
-  for (const line of text.split(/\r?\n/)) {
-    const stamps = [...line.matchAll(/\[(\d+):(\d+(?:[.:]\d+)?)\]/g)];
-    for (const stamp of stamps) timed.push({ at: Math.max(0, Number(stamp[1])*60 + Number(stamp[2].replace(':','.')) + offset), text:line.slice(stamps.at(-1).index + stamps.at(-1)[0].length).trim() });
+  timed = parseLyrics(text);
+}
+
+function syncLyrics(animate = false, recenter = false) {
+  const panel = $('#lyrics[data-timed]');
+  if (!panel) return;
+  const line = panel.children[activeLyric(timed,position)] ?? null;
+  const previous = panel.querySelector('[aria-current="true"]');
+  if (line === previous && !recenter) return;
+  previous?.removeAttribute('aria-current');
+  line?.setAttribute('aria-current','true');
+  if (followLyrics) {
+    const top = line ? line.offsetTop - (panel.clientHeight - line.offsetHeight) / 2 : 0;
+    panel.scrollTo({top,behavior:animate && !reducedMotion.matches ? 'smooth' : 'auto'});
   }
-  timed.sort((a,b) => a.at-b.at);
+}
+
+function setLyricFollow(value) {
+  if (followLyrics === value) return;
+  followLyrics = value;
+  $('[data-action=follow-lyrics]')?.setAttribute('aria-pressed',String(value));
+  if (value) syncLyrics(true,true);
 }
 function codecDetails(item) {
   return [item.codec?.toUpperCase(),item.sample_rate ? item.sample_rate/1000 + ' kHz' : '',item.bit_depth ? item.bit_depth + ' bit' : '',
@@ -279,7 +305,7 @@ async function nowPage() {
   const item = track;
   const controls = [['lyrics','Lyrics'],['queue','Queue'],['info','Track information']].map(([id,label]) =>
     `<button data-action="now-panel" data-panel="${id}" aria-pressed="${nowPanel === id}">${label}</button>`).join('');
-  let details = `<div class="lyrics" id="lyrics">${lyricDisplay()}</div>${button('Edit lyrics','edit-lyrics','more')}`;
+  let details = `<div id="lyrics-tab">${lyricDisplay()}</div>`;
   if (nowPanel === 'queue') {
     const ids = queue.items.slice(queue.index+1,queue.index+8);
     const next = await Promise.all(ids.map(id => getTrack(id).catch(() => null)));
@@ -300,6 +326,28 @@ function effectRange(key, min, max, step) {
 }
 function togglePref(key, value, type = 'pref') { return `<input type="checkbox" data-${type}="${key}" ${value ? 'checked' : ''}>`; }
 function setting(title, content, id = '') { return `<section class="setting" ${id ? attr('setting',id) : ''}><h2>${title}</h2>${content}</section>`; }
+function equalizerControls() {
+  const selected = prefs.eqName;
+  const names = [...Object.keys(eqPresets),...Object.keys(prefs.presets),'Custom'];
+  const preset = field('Preset',prefSelect('eqName',names.map(name => [name,name]),selected));
+  const kinds = {peak:'Peak',low_shelf:'Low shelf',high_shelf:'High shelf'};
+  const filters = prefs.fx.filters.length
+    ? `<div class="eq-filter-list" tabindex="0" role="region" aria-label="Parametric filters"><table>
+       <thead><tr><th scope="col">Filter</th><th scope="col">Hz</th><th scope="col">dB</th><th scope="col">Q</th></tr></thead>
+       <tbody>${prefs.fx.filters.map(filter => `<tr><td>${esc(kinds[filter.kind])}</td><td>${esc(filter.frequency)}</td><td>${esc(filter.gain)}</td><td>${esc(Number(filter.q).toFixed(2))}</td></tr>`).join('')}</tbody></table></div>`
+    : '<div class="bands">' + bands.map((freq,i) => `<label class="band"><output>${prefs.fx.eq[i]}</output><input type="range" min="-12" max="12" step=".1" data-band="${i}" value="${prefs.fx.eq[i]}" aria-label="${freq} Hz"><span>${freq >= 1000 ? freq/1000 + 'k' : Math.round(freq)}</span></label>`).join('') + '</div>';
+  const tools = '<div class="toolbar eq-tools">' + button('Save preset','save-preset','plus') +
+    button('Import EQ file','import-eq','download') +
+    button('Browse AutoEq','browse-autoeq','search','soft','aria-expanded="false" aria-controls="autoeq-browser"') + '</div>';
+  const browser = `<div id="autoeq-browser" hidden>
+    <label class="dialog-field"><span>Headphone model</span><input id="autoeq-query" type="search" autocomplete="off" placeholder="Search AutoEq"></label>
+    <p id="autoeq-status" class="muted" role="status"></p>
+    <label class="dialog-field"><span>Matching profiles</span><select id="autoeq-results" size="5" disabled></select></label>
+    ${button('Download and apply','download-eq','download','solid','disabled')}
+    </div>`;
+  return setting('Equalizer',preset + filters + field('Preamp (dB)',effectRange('preamp',-24,12,.1)) +
+    tools + '<input type="file" id="eq-file" accept=".txt,.eq,text/plain" hidden aria-label="Equalizer preset file">' + browser);
+}
 function settingsPage() {
   const appearance = setting('Appearance',field('Theme',prefSelect('theme',[['midnight','Midnight'],['amoled','AMOLED black'],['light','Light']],prefs.theme)) +
     field('Accent',`<input type="color" data-pref="accent" value="${esc(prefs.accent)}">`) +
@@ -308,10 +356,7 @@ function settingsPage() {
   const audio = setting('Audio output',field('Device',prefSelect('device',[['','System default'],...devices.map(d => [d.index,`${d.name} · ${d.rate/1000} kHz · ${d.depth} bit`])],prefs.device ?? '')) +
     field('Requested sample rate',prefSelect('rate',[['','Device default'],...[44100,48000,88200,96000,176400,192000].map(rate=>[rate,rate/1000 + ' kHz'])],prefs.rate ?? '')) +
     '<div id="output-detail" class="muted"></div>', 'audio');
-  const equalizer = setting('Equalizer',field('Preset',prefSelect('eqName',Object.keys({...eqPresets,...prefs.presets}).map(id=>[id,id]).concat([['Custom','Custom']]),prefs.eqName)) +
-    '<div class="bands">' + ['31','63','125','250','500','1k','2k','4k','8k','16k'].map((freq,i) =>
-      `<label class="band"><output>${prefs.fx.eq[i]}</output><input type="range" min="-12" max="12" step=".5" data-band="${i}" value="${prefs.fx.eq[i]}" aria-label="${freq} Hz"><span>${freq}</span></label>`).join('')+'</div>' +
-    field('Preamp (dB)',effectRange('preamp',-24,12,.5)) + button('Save preset','save-preset','plus'));
+  const equalizer = equalizerControls();
   const effects = setting('Playback and effects',field('Playback speed',effectRange('speed',.5,2,.05)) +
     field('Crossfade (seconds)',`<input type="range" data-pref="crossfade" min="0" max="8" step=".5" value="${prefs.crossfade}"><output>${prefs.crossfade}</output>`) +
     field('Fade in (seconds)',effectRange('fade_in',0,8,.5)) + field('Fade out (seconds)',effectRange('fade_out',0,8,.5)) +
@@ -345,7 +390,9 @@ async function render() {
   else if (view === 'queue') html = await queuePage();
   else html = await browsePage();
   if (pass !== revision) return;
+  const lyricScroll = followLyrics ? 0 : $('#lyrics')?.scrollTop || 0;
   page.innerHTML = html;
+  if (lyricScroll && $('#lyrics')) $('#lyrics').scrollTop = lyricScroll;
   page.dataset.view = mini ? 'mini' : view;
   observeArt(page);
   updateTransport();
@@ -415,6 +462,7 @@ function updateTransport() {
   }
   $('#seek').disabled = !track?.duration;
   if (!draggingSeek) paintPosition(position);
+  syncLyrics();
   paintRange($('#volume'));
   $$('[data-current]',page).forEach(row => { row.dataset.current = String(Number(row.querySelector('[data-id]')?.dataset.id) === track?.id); });
   syncMedia();
@@ -455,7 +503,9 @@ async function refreshQueue() {
 }
 
 async function trackChanged(item, record = true) {
+  const request = ++lyricRequest;
   track = item;
+  followLyrics = true;
   loadLyrics('');
   updateTransport();
   if (record) {
@@ -467,10 +517,13 @@ async function trackChanged(item, record = true) {
   }
   const id = item.id;
   invoke('get_lyrics',{id}).then(value => {
-    if (track?.id !== id) return;
+    if (track?.id !== id || request !== lyricRequest) return;
     loadLyrics(value);
-    const target = $('#lyrics');
-    if (target) target.innerHTML = lyricDisplay();
+    const tab = $('#lyrics-tab');
+    if (tab) {
+      tab.innerHTML = lyricDisplay();
+      syncLyrics(false,true);
+    }
   }).catch(() => {});
   if (mini || current.view === 'now' || current.view === 'queue') await render();
 }
@@ -578,19 +631,7 @@ async function poll() {
     position = status.position;
     if (!draggingSeek) paintPosition(position);
     if (visualize) draw($('#visual'),status.wave,prefs.visual,prefs.accent,status.output?.rate);
-    if (timed.length && $('#lyrics')) {
-      let index = -1;
-      for (let i = 0; i < timed.length && timed[i].at <= position; i++) index = i;
-      const line = index >= 0 ? $('#lyrics [data-index="' + index + '"]') : null;
-      if (!line || !line.classList.contains('current')) {
-        $('#lyrics .current')?.classList.remove('current');
-        if (line) {
-          line.classList.add('current');
-          const panel = $('#lyrics');
-          panel.scrollTop = line.offsetTop - panel.clientHeight / 2 + line.clientHeight / 2;
-        }
-      }
-    }
+    syncLyrics(true);
     if (playing && Date.now()-lastSaved > 4000) await saveSession();
   } finally { busy = false; }
 }
@@ -713,6 +754,76 @@ async function openSettings(focus = '') {
   if (focus) $('[data-setting="' + focus + '"]')?.scrollIntoView({block:'center'});
 }
 
+function selectEqualizer(preset) {
+  prefs.fx.eq = [...(preset.eq || preset)];
+  prefs.fx.filters = preset.filters || [];
+  prefs.fx.preamp = preset.preamp || 0;
+}
+
+async function importEqualizer(name,text) {
+  const preset = parseEqualizer(text);
+  const base = name.trim().slice(0,150) || 'Imported EQ';
+  let label = base;
+  for (let suffix = 2; label === 'Custom' || Object.hasOwn(eqPresets,label) || Object.hasOwn(prefs.presets,label); suffix++) {
+    label = `${base} (${suffix})`;
+  }
+  prefs.presets = {...prefs.presets,[label]:preset};
+  prefs.eqName = label;
+  selectEqualizer(preset);
+  await audioPrefs();
+  await savePrefs();
+  await render();
+  const select = $('[data-pref=eqName]');
+  select?.focus({preventScroll:true});
+  toast(preset.filters.length ? 'Equalizer preset applied' : 'GraphicEQ applied to 10 bands');
+}
+
+function showAutoEqResults() {
+  const browser = $('#autoeq-browser');
+  if (!browser || browser.hidden) return;
+  const search = $('#autoeq-query').value.trim().toLowerCase();
+  const results = $('#autoeq-results');
+  const selected = results.value;
+  const status = $('#autoeq-status');
+  const options = [];
+  if (autoeqCatalog && search.length >= 2) {
+    const words = search.split(/\s+/);
+    for (let index = 0; index < autoeqCatalog.length && options.length < 30; index++) {
+      const entry = autoeqCatalog[index];
+      if (words.every(word => entry.search.includes(word))) options.push(opt(index,`${entry.name} · ${entry.source}`,''));
+    }
+  }
+  results.innerHTML = options.join('');
+  results.disabled = !options.length;
+  if (options.length) {
+    results.value = selected;
+    if (results.selectedIndex < 0) results.selectedIndex = 0;
+  }
+  $('[data-action=download-eq]').disabled = autoeqDownloading || !options.length;
+  status.textContent = autoeqDownloading ? 'Downloading the selected profile…' :
+    autoeqLoading ? 'Loading the AutoEq catalog…' : !autoeqCatalog ? 'Close and reopen the browser to retry.' :
+    search.length < 2 ? 'Enter at least two characters to search.' :
+    options.length === 0 ? 'No matching headphones.' : options.length === 30 ? 'Showing the first 30 matches.' :
+    `${options.length} matching ${options.length === 1 ? 'profile' : 'profiles'}`;
+}
+
+async function browseAutoEq(node) {
+  const browser = $('#autoeq-browser');
+  browser.hidden = !browser.hidden;
+  node.setAttribute('aria-expanded',String(!browser.hidden));
+  if (browser.hidden) return;
+  $('#autoeq-query').focus();
+  if (autoeqCatalog || autoeqLoading) { showAutoEqResults(); return; }
+  autoeqLoading = true;
+  showAutoEqResults();
+  try {
+    autoeqCatalog = parseAutoEqIndex(await invoke('autoeq_file',{path:null}));
+  } finally {
+    autoeqLoading = false;
+    showAutoEqResults();
+  }
+}
+
 const actions = {
   back: () => stepNav(-1), forward: () => stepNav(1), 'browse-songs': () => go('songs'),
   toggle, next: () => next(), previous,
@@ -751,9 +862,26 @@ const actions = {
   'edit-lyrics': async () => {
     const id = track.id;
     const form = await dialog('Edit lyrics',`<label class="dialog-field"><span>Plain text or LRC timestamps</span><textarea name="text">${esc(lyricText)}</textarea></label>`);
-    if (form) { await invoke('save_lyrics',{id,text:form.get('text')}); if (track?.id === id) { loadLyrics(form.get('text')); await render(); } }
+    if (form) { await invoke('save_lyrics',{id,text:form.get('text')}); if (track?.id === id) { lyricRequest++; loadLyrics(form.get('text')); await render(); } }
   },
+  'follow-lyrics': () => setLyricFollow(!followLyrics),
   'seek-lyric': node => seekTo(timed[Number(node.dataset.index)]?.at),
+  'import-eq': () => $('#eq-file').click(),
+  'browse-autoeq': browseAutoEq,
+  'download-eq': async () => {
+    const results = $('#autoeq-results');
+    if (autoeqDownloading || results.selectedIndex < 0) return;
+    const entry = autoeqCatalog[Number(results.value)];
+    autoeqDownloading = true;
+    showAutoEqResults();
+    try {
+      const text = await invoke('autoeq_file',{path:entry.path});
+      await importEqualizer(`${entry.name} · ${entry.source} (AutoEq)`,text);
+    } finally {
+      autoeqDownloading = false;
+      showAutoEqResults();
+    }
+  },
   'audio-settings': () => openSettings('audio'),
   mini: async () => { const value = !mini; await invoke('window_mode',{mini:value,top:value || prefs.top}); mini = value; document.body.classList.toggle('mini',mini); await render(); },
   mute: async () => { if (prefs.volume) { unmuted = prefs.volume; await loudness(0); } else await loudness(unmuted); await savePrefs(); },
@@ -770,7 +898,7 @@ const actions = {
     const name = form?.get('name')?.trim();
     if (!name) return;
     if (Object.hasOwn(eqPresets,name) || name === 'Custom') throw new Error('Choose a different preset name');
-    prefs.presets = {...prefs.presets,[name]:{eq:[...prefs.fx.eq],preamp:prefs.fx.preamp}};
+    prefs.presets = {...prefs.presets,[name]:{eq:[...prefs.fx.eq],filters:[...prefs.fx.filters],preamp:prefs.fx.preamp}};
     prefs.eqName = name;
     await savePrefs(); await render();
   }
@@ -854,21 +982,46 @@ $('#seek').addEventListener('pointercancel',() => { draggingSeek = false; });
 $('#volume').addEventListener('input',event => run(() => loudness(Number(event.target.value))));
 $('#volume').addEventListener('change',() => run(savePrefs));
 
+page.addEventListener('wheel',event => {
+  if (event.target.closest('#lyrics[data-timed]')) setLyricFollow(false);
+}, {passive:true});
+page.addEventListener('touchmove',event => {
+  if (event.target.closest('#lyrics[data-timed]')) setLyricFollow(false);
+}, {passive:true});
+page.addEventListener('keydown',event => {
+  if (['ArrowUp','ArrowDown','PageUp','PageDown','Home','End'].includes(event.key) &&
+      event.target.closest('#lyrics[data-timed]')) setLyricFollow(false);
+});
+page.addEventListener('pointerdown',event => {
+  const panel = event.target.closest('#lyrics[data-timed]');
+  if (panel && event.clientX >= panel.getBoundingClientRect().left + panel.clientWidth) setLyricFollow(false);
+});
+
 let audioTimer;
 page.addEventListener('input',event => {
   const node = event.target;
+  if (node.id === 'autoeq-query') { showAutoEqResults(); return; }
   if (node.type !== 'range') return;
   const value = Number(node.value);
   const out = node.parentElement.querySelector('output');
   if (out) out.textContent = value;
   if (node.dataset.band !== undefined) { prefs.fx.eq[Number(node.dataset.band)] = value; prefs.eqName='Custom'; }
   if (node.dataset.fx) prefs.fx[node.dataset.fx] = value;
+  if (node.dataset.fx === 'preamp') prefs.eqName = 'Custom';
   if (node.dataset.pref === 'crossfade') prefs.crossfade = value;
   clearTimeout(audioTimer);
   audioTimer = setTimeout(() => run(audioPrefs),65);
 });
 page.addEventListener('change',event => run(async () => {
   const node = event.target;
+  if (node.id === 'eq-file') {
+    const [file] = node.files;
+    node.value = '';
+    if (!file) return;
+    if (file.size > 64_000) throw new Error('Choose an EQ text file under 64 KB.');
+    await importEqualizer(file.name.replace(/\.(txt|eq)$/i,''),await file.text());
+    return;
+  }
   const key = node.dataset.pref;
   const fx = node.dataset.fx;
   if (node.id === 'sort') { sort = node.value; await paginate(-current.offset); return; }
@@ -877,11 +1030,11 @@ page.addEventListener('change',event => run(async () => {
     (node.value === '' ? null : Number(node.value)) : node.value;
   if (fx) prefs.fx[fx] = node.type === 'checkbox' ? node.checked : Number(node.value);
   if (key === 'eqName') {
-    const preset = prefs.presets[node.value] || eqPresets[node.value];
-    if (preset) { prefs.fx.eq = [...(preset.eq || preset)]; prefs.fx.preamp = preset.preamp || 0; }
+    const preset = Object.hasOwn(prefs.presets,node.value) ? prefs.presets[node.value] : eqPresets[node.value];
+    if (preset) selectEqualizer(preset);
     await render();
   }
-  if (node.dataset.band !== undefined) { const preset = $('[data-pref=eqName]'); if (preset) preset.value = 'Custom'; }
+  if (node.dataset.band !== undefined || fx === 'preamp') { const preset = $('[data-pref=eqName]'); if (preset) preset.value = 'Custom'; }
   if (key === 'theme' || key === 'accent') applyTheme();
   if (key === 'top') await invoke('top',{value:prefs.top});
   await audioPrefs();
@@ -970,7 +1123,7 @@ async function start() {
   await invoke('frontend_ready');
   const tick = async () => {
     await run(poll);
-    const animate = playing && Boolean($('#visual')) && !document.hidden;
+    const animate = playing && Boolean($('#visual, #lyrics[data-timed]')) && !document.hidden;
     setTimeout(tick,animate ? 45 : running && playing ? 150 : 400);
   };
   tick();

@@ -7,6 +7,7 @@
   "crossfade": 0,
   "fx": {
     "eq": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    "filters": [],
     "preamp": 0,
     "bass": 0,
     "width": 1,

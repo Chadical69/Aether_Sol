@@ -140,7 +140,7 @@ jobs:
           fi
           cargo clippy --locked --target "${{ matrix.target }}" --all-targets -- -D clippy::correctness
           cargo test --locked --target "${{ matrix.target }}" --release
-          node --test tests/queue.test.mjs tests/visualizer.test.mjs
+          node --test tests/*.test.mjs
           node --input-type=module --check < ui/app.js
       - name: Configure optional Windows signing
         if: runner.os == 'Windows' && inputs.release

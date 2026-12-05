@@ -27,7 +27,7 @@ In PowerShell, run the Windows validation and build from the source root.
 $env:AETHER_CODEC_DIR = (Resolve-Path vendor/runtime).Path
 cargo generate-lockfile
 cargo test --locked --release
-node --test tests/queue.test.mjs tests/visualizer.test.mjs
+node --test tests/queue.test.mjs tests/visualizer.test.mjs tests/lyrics-eq.test.mjs
 npx --yes --package '@tauri-apps/cli@2.9.6' tauri build --target x86_64-pc-windows-msvc --bundles nsis -- --locked
 ```
 
@@ -40,6 +40,10 @@ Select **Add music** to index one or more folders recursively. **Open files** an
 Folder watchers trigger background reconciliation. At startup, Aether compares saved directory timestamps and reconciles changed roots. **Refresh** picks up offline edits that changed a file in place without updating the folder timestamp. Library tag, lyric and artwork edits are stored in Aether's database. Lyrics can also be read from an embedded text tag or a matching LRC or TXT file. Drag a track title onto a manual playlist in the sidebar to add it. Drag within the album column or use Shift + Up or Down on a focused track to reorder a manual playlist or the queue.
 
 To look up metadata, choose **MusicBrainz** under **Settings → Metadata**, then open a track’s actions and choose **Look up metadata**. Selecting a result lets you save the matching tags and optionally fetch its front cover. Settings are stored in SQLite. [Example preferences](examples/preferences.json) show the stored values.
+
+In **Now Playing → Lyrics**, Aether highlights and follows synchronized LRC lines. Click a line to seek, or scroll to read ahead and select **Follow playback** to return to the current line. Plain lyrics can be read and edited without timestamps.
+
+In **Settings → Equalizer**, choose **Import EQ file** for an AutoEq or Equalizer APO text preset, or **Browse AutoEq** to search headphone profiles and download one. Peak and shelf filters keep their supplied frequency, gain and Q. GraphicEQ curves are approximated using the ten graphic bands. Both flows apply and save the preset for offline reuse. [AutoEq project and headphone measurements](https://github.com/jaakkopasanen/AutoEq)
 
 ## Project documentation
 

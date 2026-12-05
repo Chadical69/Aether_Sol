@@ -115,6 +115,30 @@ pub fn cover(release: &str) -> Result<Vec<u8>, String> {
     read(response,4_000_000)
 }
 
+pub fn autoeq_file(path: Option<[String; 3]>) -> Result<String, String> {
+    let mut url = reqwest::Url::parse("https://raw.githubusercontent.com/jaakkopasanen/AutoEq/master/results")
+        .map_err(|error| error.to_string())?;
+    let limit = {
+        let mut segments = url.path_segments_mut().map_err(|()| "Invalid AutoEq endpoint")?;
+        if let Some(path) = path {
+            if path.iter().any(|part| part.is_empty() || part.len() > 512 || matches!(part.as_str(), "." | "..")
+                || part.chars().any(|c| c == '/' || c == '\\' || c.is_control())) {
+                return Err("Invalid AutoEq profile path".into());
+            }
+            let file = format!("{} ParametricEQ.txt", path[2]);
+            segments.extend(&path).push(&file);
+            64_000
+        } else {
+            segments.push("INDEX.md");
+            2_500_000
+        }
+    };
+    let response = client(Policy::none())?.get(url).send().map_err(|error| format!("AutoEq request failed. {error}"))?;
+    if response.status() == StatusCode::NOT_FOUND { return Err("This AutoEq profile is unavailable".into()); }
+    let bytes = read(response,limit)?;
+    String::from_utf8(bytes).map_err(|_| "AutoEq returned an invalid text file".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

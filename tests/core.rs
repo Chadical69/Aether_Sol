@@ -1,4 +1,4 @@
-use aether::{audio, database, decoder::{command, Decoder}, dsp::{Effects, Processor}, library, lyrics, playlist};
+use aether::{audio, database, decoder::{command, Decoder}, dsp::{Effects, EqFilter, FilterKind, Processor}, library, lyrics, playlist};
 use std::{io::Read, path::Path};
 
 fn tools() -> Decoder {
@@ -161,6 +161,31 @@ fn stereo_ambience_keeps_the_mono_mix() {
     let frame = processor.frame([0.0,0.0],0.0,0.0);
     assert!(frame[0] > 0.1);
     assert_eq!(frame[0] + frame[1],0.0);
+}
+
+#[test]
+fn parametric_preset_applies_shelves_and_peaks_at_their_frequencies() {
+    fn gain(kind: FilterKind, frequency: f32, sample_frequency: f32) -> f64 {
+        let filters = vec![EqFilter {kind,frequency,gain:6.0,q:0.707}];
+        let rate = 48_000;
+        let mut processor = Processor::new(Effects { filters,..Effects::default() },rate,0.0);
+        let mut input = 0.0;
+        let mut output = 0.0;
+        for index in 0..rate {
+            let angle = std::f64::consts::TAU * f64::from(sample_frequency) * f64::from(index) / f64::from(rate);
+            let sample = (0.1 * angle.sin()) as f32;
+            let processed = processor.frame([sample; 2],0.0,0.0)[0];
+            if index >= rate / 2 {
+                input += f64::from(sample).powi(2);
+                output += f64::from(processed).powi(2);
+            }
+        }
+        10.0 * (output / input).log10()
+    }
+    assert!(gain(FilterKind::LowShelf,1000.0,50.0) > 5.9);
+    assert!(gain(FilterKind::HighShelf,1000.0,8000.0) > 5.9);
+    assert!((gain(FilterKind::Peak,1000.0,1000.0) - 6.0).abs() < 0.05);
+    assert!(gain(FilterKind::Peak,1000.0,50.0).abs() < 0.05);
 }
 
 #[test]

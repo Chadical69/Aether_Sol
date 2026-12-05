@@ -283,6 +283,11 @@ async fn apply_metadata(app: State<'_, App>, id: i64, tags: Tags, release: Optio
 }
 
 #[tauri::command]
+async fn autoeq_file(path: Option<[String; 3]>) -> Cmd<String> {
+    blocking(move || metadata::autoeq_file(path)).await
+}
+
+#[tauri::command]
 async fn get_lyrics(app: State<'_, App>, id: i64) -> Cmd<String> {
     let db = app.db_path.clone();
     let decoder = app.decoder.clone();
@@ -462,7 +467,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![init,pending_files,frontend_ready,settings,browse,groups,track_ids,playlist_order,get_track,art,set_artwork,file_dialog,add_root,remove_root,refresh,import_files,
-            favorite,record,update_tags,find_metadata,apply_metadata,get_lyrics,save_lyrics,playlists,playlist_action,import_playlist,export_playlist,play,successor,pause,stop,volume,effects,
+            favorite,record,update_tags,find_metadata,apply_metadata,autoeq_file,get_lyrics,save_lyrics,playlists,playlist_action,import_playlist,export_playlist,play,successor,pause,stop,volume,effects,
             playback,devices,window_mode,top,media::media_state]);
     builder.build(tauri::generate_context!()).expect("Failed to initialize Aether").run(|_app,_event| {
         #[cfg(target_os="macos")]
