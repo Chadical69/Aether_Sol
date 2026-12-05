@@ -77,9 +77,14 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             ~/.npm
-            target
-          key: aether-cargo-v1-${{ matrix.target }}-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'tauri.conf.json') }}
-          restore-keys: aether-cargo-v1-${{ matrix.target }}-${{ env.RUST_VERSION }}-
+            target/release/.fingerprint
+            target/release/build
+            target/release/deps
+            target/${{ matrix.target }}/release/.fingerprint
+            target/${{ matrix.target }}/release/build
+            target/${{ matrix.target }}/release/deps
+          key: aether-cargo-v2-${{ matrix.target }}-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'tauri.conf.json') }}
+          restore-keys: aether-cargo-v2-${{ matrix.target }}-${{ env.RUST_VERSION }}-
       - name: Resolve and inspect Cargo dependencies
         run: |
           if [ ! -f Cargo.lock ]; then cargo generate-lockfile; fi
