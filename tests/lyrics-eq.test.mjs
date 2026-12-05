@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { activeLyric, parseLyrics } from '../ui/lyrics.js';
+import { activeLyric, lyricParts, lyricProgress, parseLyrics } from '../ui/lyrics.js';
 import { parseAutoEqIndex, parseEqualizer } from '../ui/equalizer.js';
 
 test('LRC follows repeated timestamps, offsets, and seeks backward', () => {
   const lines = parseLyrics('[offset:-50]\n[00:05.05][00:09.05]Refrain\n[00:02.05]<00:02.05>First [3:50] line');
-  assert.deepEqual(lines, [
+  assert.deepEqual(lines.map(({at,text}) => ({at,text})), [
     { at:2, text:'First [3:50] line' },
     { at:5, text:'Refrain' },
     { at:9, text:'Refrain' }
@@ -15,6 +15,36 @@ test('LRC follows repeated timestamps, offsets, and seeks backward', () => {
   assert.equal(activeLyric(lines,5),1);
   assert.equal(activeLyric(lines,2),0);
   assert.deepEqual(parseLyrics('Untimed words'),[]);
+});
+
+test('enhanced lyrics reuse word timings on a repeated cue and honor a closing timestamp', () => {
+  const lines = parseLyrics('[offset:-50]\n[00:04.05][00:12.05]<00:04.05>Into <00:04.55>the light<00:05.55>\n[00:20.05]Next line');
+  const first = lyricParts(lines[0],lines[1],30);
+  const repeated = lyricParts(lines[1],lines[2],30);
+  assert.deepEqual(first, [
+    {text:'Into ',at:4,end:4.5},
+    {text:'the light',at:4.5,end:5.5}
+  ]);
+  assert.deepEqual(repeated, [
+    {text:'Into ',at:12,end:12.5},
+    {text:'the light',at:12.5,end:13.5}
+  ]);
+  assert.equal(lyricProgress(repeated[1],12.49),0);
+  assert.equal(lyricProgress(repeated[1],13),50);
+  assert.equal(lyricProgress(repeated[1],13.5),100);
+  assert.equal(lyricProgress(repeated[1],12),0);
+});
+
+test('standard lyrics sweep between line cues and end by the track duration', () => {
+  const lines = parseLyrics('[00:04.00]Day light\n[00:08.50]Fade out');
+  const first = lyricParts(lines[0],lines[1],10.5);
+  assert.deepEqual(first, [
+    {text:'Day ',at:4,end:6},
+    {text:'light',at:6,end:8.5}
+  ]);
+  assert.equal(lyricProgress(first[0],5),50);
+  assert.equal(lyricParts(lines[1],undefined,10.5).at(-1).end,10.5);
+  assert.deepEqual(lyricParts({at:8,text:''},lines[1],10.5),[]);
 });
 
 test('AutoEq filters retain preamp, frequencies, shelves, and Q', () => {

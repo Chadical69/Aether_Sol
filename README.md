@@ -41,7 +41,7 @@ Folder watchers trigger background reconciliation. At startup, Aether compares s
 
 To look up metadata, choose **MusicBrainz** under **Settings → Metadata**, then open a track’s actions and choose **Look up metadata**. Selecting a result lets you save the matching tags and optionally fetch its front cover. Settings are stored in SQLite. [Example preferences](examples/preferences.json) show the stored values.
 
-In **Now Playing → Lyrics**, Aether highlights and follows synchronized LRC lines. Click a line to seek, or scroll to read ahead and select **Follow playback** to return to the current line. Plain lyrics can be read and edited without timestamps.
+In **Now Playing → Lyrics**, Aether scrolls to the current line and sweeps a highlight across the text. Enhanced LRC uses the file’s word timestamps. Standard LRC estimates the sweep between line cues. Click a line to seek, or scroll ahead and select **Follow playback** to return. Plain lyrics remain readable and editable without timestamps.
 
 In **Settings → Equalizer**, choose **Import EQ file** for an AutoEq or Equalizer APO text preset, or **Browse AutoEq** to search headphone profiles and download one. Peak and shelf filters keep their supplied frequency, gain and Q. GraphicEQ curves are approximated using the ten graphic bands. Both flows apply and save the preset for offline reuse. [AutoEq project and headphone measurements](https://github.com/jaakkopasanen/AutoEq)
 

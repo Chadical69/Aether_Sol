@@ -1,7 +1,7 @@
 import { icon, fillIcons } from './icons.js';
 import { Queue } from './queue.js';
 import { draw } from './visualizer.js';
-import { activeLyric, parseLyrics } from './lyrics.js';
+import { activeLyric, lyricParts, lyricProgress, parseLyrics } from './lyrics.js';
 import { bands, parseAutoEqIndex, parseEqualizer } from './equalizer.js';
 
 const $ = (selector, node = document) => node.querySelector(selector);
@@ -263,7 +263,16 @@ async function queuePage() {
 function lyricDisplay() {
   let content = '<p class="muted">No lyrics for this track.</p>';
   if (timed.length) {
-    content = timed.map((line,i) => `<button type="button" class="lyric-line" data-action="seek-lyric" data-index="${i}"${line.text ? '' : ` aria-label="Seek to ${time(line.at)}"`}><span>${esc(line.text) || '&nbsp;'}</span></button>`).join('');
+    content = timed.map((line,i) => {
+      const words = line.parts.map(({text},index) => {
+        const word = text.trim();
+        if (!word) return esc(text);
+        const leading = text.length - text.trimStart().length;
+        return esc(text.slice(0,leading)) + `<span class="lyric-word" dir="auto" data-part="${index}">${esc(word)}<span class="lyric-fill" aria-hidden="true">${esc(word)}</span></span>` +
+          esc(text.slice(leading + word.length));
+      }).join('');
+      return `<button type="button" class="lyric-line" data-action="seek-lyric" data-index="${i}"${line.text ? '' : ` aria-label="Seek to ${time(line.at)}"`}>${words || '&nbsp;'}</button>`;
+    }).join('');
   } else if (lyricText) {
     content = `<p>${esc(lyricText)}</p>`;
   }
@@ -273,18 +282,29 @@ function lyricDisplay() {
 }
 function loadLyrics(text) {
   lyricText = text;
-  timed = parseLyrics(text);
+  timed = parseLyrics(text).map((line,i,lines) => ({...line,parts:lyricParts(line,lines[i+1],track?.duration)}));
 }
 
 function syncLyrics(animate = false, recenter = false) {
   const panel = $('#lyrics[data-timed]');
   if (!panel) return;
-  const line = panel.children[activeLyric(timed,position)] ?? null;
+  const index = activeLyric(timed,position);
+  const line = panel.children[index] ?? null;
   const previous = panel.querySelector('[aria-current="true"]');
-  if (line === previous && !recenter) return;
-  previous?.removeAttribute('aria-current');
-  line?.setAttribute('aria-current','true');
-  if (followLyrics) {
+  const changed = line !== previous;
+  if (changed) {
+    previous?.removeAttribute('aria-current');
+    line?.setAttribute('aria-current','true');
+  }
+  if (line && !reducedMotion.matches) {
+    line.toggleAttribute('data-sweeping',animate && !changed);
+    for (const word of line.children) {
+      const part = timed[index].parts[Number(word.dataset.part)];
+      const progress = lyricProgress(part,position) + '%';
+      if (word.style.getPropertyValue('--lyric-fill') !== progress) word.style.setProperty('--lyric-fill',progress);
+    }
+  }
+  if (followLyrics && (changed || recenter)) {
     const top = line ? line.offsetTop - (panel.clientHeight - line.offsetHeight) / 2 : 0;
     panel.scrollTo({top,behavior:animate && !reducedMotion.matches ? 'smooth' : 'auto'});
   }
@@ -631,7 +651,7 @@ async function poll() {
     position = status.position;
     if (!draggingSeek) paintPosition(position);
     if (visualize) draw($('#visual'),status.wave,prefs.visual,prefs.accent,status.output?.rate);
-    syncLyrics(true);
+    syncLyrics(playing && !status.paused);
     if (playing && Date.now()-lastSaved > 4000) await saveSession();
   } finally { busy = false; }
 }
