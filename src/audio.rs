@@ -4,6 +4,8 @@ use rtrb::{Consumer, Producer, RingBuffer};
 use serde::Serialize;
 use std::{collections::VecDeque, io::{ErrorKind, Read}, process::{Child, ChildStdout}, sync::{atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed}, mpsc, Arc, Mutex}, thread, time::Duration};
 
+const WAVE_SAMPLES: usize = 1024;
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Device { pub index: usize, pub name: String, pub rate: u32, pub depth: u16, pub channels: u16 }
 
@@ -36,7 +38,8 @@ struct Shared {
     transition: AtomicU64,
     position_ms: AtomicU64,
     wave_head: AtomicU64,
-    wave: [AtomicU32; 256],
+    visualize: AtomicBool,
+    wave: [AtomicU32; WAVE_SAMPLES],
     error: Mutex<Option<String>>,
     device: Mutex<Option<Device>>,
     control: Mutex<Control>,
@@ -47,7 +50,8 @@ impl Shared {
         Self {
             paused: AtomicBool::new(false), volume: AtomicU32::new(0.8_f32.to_bits()), stop: AtomicBool::new(false),
             eof: AtomicBool::new(false), done: AtomicBool::new(false), active_id: AtomicU64::new(0), transition: AtomicU64::new(0),
-            position_ms: AtomicU64::new(0), wave_head: AtomicU64::new(0), wave: std::array::from_fn(|_| AtomicU32::new(0)),
+            position_ms: AtomicU64::new(0), wave_head: AtomicU64::new(0), visualize: AtomicBool::new(false),
+            wave: std::array::from_fn(|_| AtomicU32::new(0)),
             error: Mutex::new(None), device: Mutex::new(None), control: Mutex::new(Control::default()),
         }
     }
@@ -140,8 +144,9 @@ impl Engine {
         let shared = self.current.lock().unwrap().clone();
         let error = shared.error.lock().unwrap().clone();
         let output = shared.device.lock().unwrap().clone();
+        shared.visualize.store(visualize,Relaxed);
         let head = shared.wave_head.load(Relaxed) as usize;
-        let wave = if visualize { (0..256).map(|i| f32::from_bits(shared.wave[(head + i) % 256].load(Relaxed))).collect() } else { Vec::new() };
+        let wave = if visualize { (0..WAVE_SAMPLES).map(|i| f32::from_bits(shared.wave[head.wrapping_add(i) % WAVE_SAMPLES].load(Relaxed))).collect() } else { Vec::new() };
         Status { id:shared.active_id.load(Relaxed), transition:shared.transition.load(Relaxed),
             position:shared.position_ms.load(Relaxed) as f64 / 1000.0, paused:shared.paused.load(Relaxed),
             ended:shared.done.load(Relaxed),error,output,wave }
@@ -199,7 +204,6 @@ fn output<T: SizedSample + FromSample<f32>>(device: &cpal::Device, config: &Stre
     let shared = Arc::clone(shared);
     let errors = Arc::clone(&shared);
     let channels = usize::from(config.channels);
-    let mut phase = 0_u8;
     let mut head = 0_usize;
     device.build_output_stream(config, move |out: &mut [T], _| {
         if shared.stop.load(Relaxed) || shared.paused.load(Relaxed) {
@@ -207,6 +211,7 @@ fn output<T: SizedSample + FromSample<f32>>(device: &cpal::Device, config: &Stre
             return;
         }
         let power = f32::from_bits(shared.volume.load(Relaxed));
+        let visualize = shared.visualize.load(Relaxed);
         let mut clock = None;
         for target in out.chunks_mut(channels) {
             let Ok(frame) = consumer.pop() else {
@@ -215,9 +220,8 @@ fn output<T: SizedSample + FromSample<f32>>(device: &cpal::Device, config: &Stre
                 continue;
             };
             write_frame(target, frame.lr, power);
-            phase = phase.wrapping_add(1);
-            if phase % 4 == 0 {
-                shared.wave[head % 256].store(((frame.lr[0] + frame.lr[1]) * 0.5).to_bits(),Relaxed);
+            if visualize {
+                shared.wave[head % WAVE_SAMPLES].store(((frame.lr[0] + frame.lr[1]) * 0.5).to_bits(),Relaxed);
                 head = head.wrapping_add(1);
             }
             clock = Some(frame);

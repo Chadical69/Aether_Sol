@@ -2,7 +2,7 @@
 
 mod media;
 
-use aether::{audio::{self, Engine}, database::{self, Group, Search, Tags}, decoder::{executable, Decoder, Track}, dsp::Effects, library, lyrics, playlist};
+use aether::{audio::{self, Engine}, database::{self, Group, Search, Tags}, decoder::{executable, Decoder, Track}, dsp::Effects, library, lyrics, metadata, playlist};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
@@ -21,6 +21,20 @@ struct App {
 
 type Cmd<T> = Result<T, String>;
 fn error(e: impl std::fmt::Display) -> String { e.to_string() }
+
+fn diagnostic(path: &Path, message: &str) {
+    use std::{fs::OpenOptions, io::Write, time::{SystemTime, UNIX_EPOCH}};
+    if path.metadata().is_ok_and(|meta| meta.len() > 512_000) {
+        let previous = path.with_extension("previous.log");
+        let _ = std::fs::remove_file(&previous);
+        let _ = std::fs::rename(path,previous);
+    }
+    let seconds = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
+        let message = message.replace(['\r','\n'], " ");
+        let _ = writeln!(file,"{seconds} {message}");
+    }
+}
 fn codec_dir(resource: &Path) -> PathBuf {
     let bundled = resource.join("codec");
     if bundled.join(executable("ffmpeg")).is_file() { return bundled; }
@@ -76,7 +90,7 @@ fn settings(app: State<App>, key: String, value: Value) -> Cmd<()> {
 async fn browse(app: State<'_, App>, view: String, filter: String, text: String, sort: String, offset: u32) -> Cmd<Search> {
     let db = app.db_path.clone();
     blocking(move || {
-        let db = database::open(&db).map_err(error)?;
+        let db = database::connect(&db).map_err(error)?;
         if view == "playlist" { return playlist::tracks(&db,filter.parse().map_err(error)?,&text,offset).map_err(error); }
         database::query(&db,&view,&filter,&text,&sort,offset).map_err(error)
     }).await
@@ -85,14 +99,14 @@ async fn browse(app: State<'_, App>, view: String, filter: String, text: String,
 #[tauri::command]
 async fn groups(app: State<'_, App>, view: String, limit: u32, offset: u32) -> Cmd<Vec<Group>> {
     let db = app.db_path.clone();
-    blocking(move || database::groups(&database::open(&db).map_err(error)?,&view,limit,offset).map_err(error)).await
+    blocking(move || database::groups(&database::connect(&db).map_err(error)?,&view,limit,offset).map_err(error)).await
 }
 
 #[tauri::command]
 async fn track_ids(app: State<'_, App>, view: String, filter: String, text: String, sort: String) -> Cmd<Vec<i64>> {
     let db = app.db_path.clone();
     blocking(move || {
-        let conn = database::open(&db).map_err(error)?;
+        let conn = database::connect(&db).map_err(error)?;
         if view == "playlist" { return playlist::ids(&conn,filter.parse().map_err(error)?).map_err(error); }
         database::ids(&conn,&view,&filter,&text,&sort).map_err(error)
     }).await
@@ -109,11 +123,47 @@ fn get_track(app: State<App>, id: i64) -> Cmd<Track> { database::track(&*app.db.
 #[tauri::command]
 async fn art(app: State<'_, App>, id: i64) -> Cmd<Option<String>> {
     let decoder = app.decoder.clone();
-    let track = get_track(app,id)?;
+    let db = app.db_path.clone();
     blocking(move || {
-        let bytes = decoder.artwork(&track)?;
-        let kind = if bytes.starts_with(b"\xff\xd8") { "jpeg" } else if bytes.starts_with(b"\x89PNG") { "png" } else { return Ok(None); };
+        let conn = database::connect(&db).map_err(error)?;
+        let bytes = match database::artwork_override(&conn,id).map_err(error)? {
+            Some(bytes) => bytes,
+            None => decoder.artwork(&database::track(&conn,id).map_err(error)?)?,
+        };
+        let Some(kind) = image_kind(&bytes) else { return Ok(None); };
         Ok(Some(format!("data:image/{kind};base64,{}",STANDARD.encode(bytes))))
+    }).await
+}
+
+fn image_kind(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\xff\xd8\xff") { Some("jpeg") }
+    else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") { Some("png") }
+    else { None }
+}
+
+#[tauri::command]
+async fn set_artwork(app: State<'_, App>, id: i64, path: Option<String>) -> Cmd<()> {
+    let db = app.db_path.clone();
+    let decoder = app.decoder.clone();
+    blocking(move || {
+        let converted = if let Some(path) = path {
+            let path = Path::new(&path);
+            let meta = path.metadata().map_err(error)?;
+            if !meta.is_file() || meta.len() > 16_000_000 {
+                return Err("Choose a JPG or PNG image under 16 MB".into());
+            }
+            use std::io::Read;
+            let mut header = [0; 8];
+            std::fs::File::open(path).and_then(|mut file| file.read_exact(&mut header)).map_err(error)?;
+            if image_kind(&header).is_none() { return Err("Choose a JPG or PNG image".into()); }
+            let bytes = decoder.decode_cover(path)?;
+            if bytes.is_empty() { return Err("The selected image could not be decoded".into()); }
+            Some(bytes)
+        } else {
+            None
+        };
+        let conn = database::connect(&db).map_err(error)?;
+        database::set_artwork_override(&conn,id,converted.as_deref()).map_err(error)
     }).await
 }
 
@@ -124,6 +174,7 @@ async fn file_dialog(kind: String) -> Cmd<Vec<String>> {
         let paths = match kind.as_str() {
             "folders" => dialog.pick_folders(),
             "playlist" => dialog.add_filter("M3U playlist", &["m3u","m3u8"]).pick_files(),
+            "artwork" => dialog.add_filter("Artwork image", &["jpg","jpeg","png"]).pick_files(),
             "audio" => dialog.pick_files(),
             _ => return Err("Unknown file dialog".into()),
         };
@@ -167,7 +218,7 @@ async fn import_files(app: State<'_, App>, paths: Vec<String>) -> Cmd<Imported> 
     let db = app.db_path.clone();
     let decoder = app.decoder.clone();
     blocking(move || {
-        let conn = database::open(&db).map_err(error)?;
+        let conn = database::connect(&db).map_err(error)?;
         let mut result = Imported { ids:Vec::new(),failures:Vec::new() };
         for path in paths {
             let file = Path::new(&path);
@@ -198,12 +249,45 @@ fn update_tags(app: State<App>, id: i64, tags: Tags) -> Cmd<Track> {
     database::track(&conn,id).map_err(error)
 }
 
+fn metadata_enabled(conn: &Connection) -> Cmd<()> {
+    let prefs = database::setting(conn,"preferences").map_err(error)?;
+    if prefs["metadata"] != "musicbrainz" { return Err("Enable MusicBrainz in Settings to look up metadata".into()); }
+    Ok(())
+}
+
+#[tauri::command]
+async fn find_metadata(app: State<'_, App>, id: i64) -> Cmd<Vec<metadata::Match>> {
+    let db = app.db_path.clone();
+    blocking(move || {
+        let conn = database::connect(&db).map_err(error)?;
+        metadata_enabled(&conn)?;
+        let track = database::track(&conn,id).map_err(error)?;
+        drop(conn);
+        metadata::search(&track)
+    }).await
+}
+
+#[tauri::command]
+async fn apply_metadata(app: State<'_, App>, id: i64, tags: Tags, release: Option<String>) -> Cmd<Track> {
+    let db = app.db_path.clone();
+    blocking(move || {
+        let mut conn = database::connect(&db).map_err(error)?;
+        metadata_enabled(&conn)?;
+        let cover = release.as_deref().map(metadata::cover).transpose()?;
+        if cover.as_deref().is_some_and(|bytes| image_kind(bytes).is_none()) {
+            return Err("The cover service returned an unsupported image".into());
+        }
+        database::edit_with_artwork(&mut conn,id,tags,cover.as_deref()).map_err(error)?;
+        database::track(&conn,id).map_err(error)
+    }).await
+}
+
 #[tauri::command]
 async fn get_lyrics(app: State<'_, App>, id: i64) -> Cmd<String> {
     let db = app.db_path.clone();
     let decoder = app.decoder.clone();
     blocking(move || {
-        let conn = database::open(&db).map_err(error)?;
+        let conn = database::connect(&db).map_err(error)?;
         let track = database::track(&conn,id).map_err(error)?;
         lyrics::read(&conn,&decoder,&track).map_err(error)
     }).await
@@ -247,7 +331,7 @@ fn playlist_action(app: State<App>, action: String, id: Option<i64>, name: Optio
 async fn import_playlist(app: State<'_, App>, path: String) -> Cmd<i64> {
     let db = app.db_path.clone(); let decoder = app.decoder.clone();
     blocking(move || {
-        let mut conn = database::open(&db).map_err(error)?;
+        let mut conn = database::connect(&db).map_err(error)?;
         let path = Path::new(&path);
         if path.metadata().map_err(error)?.len() > 8_000_000 { return Err("Playlist exceeds 8 MB".into()); }
         let bytes = std::fs::read(path).map_err(error)?;
@@ -270,10 +354,10 @@ async fn import_playlist(app: State<'_, App>, path: String) -> Cmd<i64> {
 async fn export_playlist(app: State<'_, App>, id: i64) -> Cmd<bool> {
     let db = app.db_path.clone();
     blocking(move || {
-        let conn = database::open(&db).map_err(error)?;
+        let conn = database::connect(&db).map_err(error)?;
         let name: String = conn.query_row("SELECT name FROM playlists WHERE id=?",[id],|r| r.get(0)).map_err(error)?;
         let name: String = name.chars().map(|c| if "/\\:*?\"<>|".contains(c) || c.is_control() { '_' } else { c }).collect();
-        let Some(path) = rfd::FileDialog::new().add_filter("M3U8 playlist",&["m3u8"]).set_file_name(format!("{name}.m3u8")).save_file() else { return Ok(false); };
+        let Some(path) = rfd::FileDialog::new().add_filter("M3U playlist",&["m3u8","m3u"]).set_file_name(format!("{name}.m3u8")).save_file() else { return Ok(false); };
         playlist::export(&conn,id,&path).map_err(error)?;
         Ok(true)
     }).await
@@ -352,10 +436,15 @@ fn main() {
             };
             std::fs::create_dir_all(&data)?;
             let db_path = data.join("library.db");
+            let log = data.join("aether.log");
+            diagnostic(&log,concat!("Aether ",env!("CARGO_PKG_VERSION")," starting"));
             let conn = database::open(&db_path).map_err(|e| std::io::Error::other(e.to_string()))?;
             let decoder = Decoder::at(&codec_dir(&app.path().resource_dir()?));
             let handle = app.handle().clone();
-            let scan = library::start(db_path.clone(),decoder.clone(),move |update| { let _ = handle.emit("scan-status",update); });
+            let scan = library::start(db_path.clone(),decoder.clone(),move |update| {
+                diagnostic(&log,&update);
+                let _ = handle.emit("scan-status",update);
+            });
             let files = std::env::args_os().skip(1).map(PathBuf::from).filter(|p| p.is_file()).filter_map(|p| p.into_os_string().into_string().ok()).collect();
             let engine = Engine::new(decoder.clone());
             app.manage(App { db:Mutex::new(conn),db_path,decoder,scan,engine,files:Mutex::new(files) });
@@ -372,8 +461,8 @@ fn main() {
                 stage_files(window.app_handle(),paths.iter().cloned());
             }
         })
-        .invoke_handler(tauri::generate_handler![init,pending_files,frontend_ready,settings,browse,groups,track_ids,playlist_order,get_track,art,file_dialog,add_root,remove_root,refresh,import_files,
-            favorite,record,update_tags,get_lyrics,save_lyrics,playlists,playlist_action,import_playlist,export_playlist,play,successor,pause,stop,volume,effects,
+        .invoke_handler(tauri::generate_handler![init,pending_files,frontend_ready,settings,browse,groups,track_ids,playlist_order,get_track,art,set_artwork,file_dialog,add_root,remove_root,refresh,import_files,
+            favorite,record,update_tags,find_metadata,apply_metadata,get_lyrics,save_lyrics,playlists,playlist_action,import_playlist,export_playlist,play,successor,pause,stop,volume,effects,
             playback,devices,window_mode,top,media::media_state]);
     builder.build(tauri::generate_context!()).expect("Failed to initialize Aether").run(|_app,_event| {
         #[cfg(target_os="macos")]

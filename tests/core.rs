@@ -38,7 +38,7 @@ fn detect_and_decode_bundled_audio() {
     let decoder = tools();
     let temp = tempfile::tempdir().unwrap();
     let cases = [
-        ("wav","pcm_s24le","pcm_s24le"),("flac","flac","flac"),("aac","aac","aac"),("m4a","alac","alac"),
+        ("wav","pcm_s24le","pcm_s24le"),("flac","flac","flac"),("aac","aac","aac"),("aac.m4a","aac","aac"),("m4a","alac","alac"),
         ("ogg","vorbis","vorbis"),("opus","opus","opus"),("wma","wmav2","wmav2"),("aiff","pcm_s24be","pcm_s24be"),
         ("wv","wavpack","wavpack"),("tta","tta","tta"),("mp2","mp2","mp2"),("ac3","ac3","ac3"),
         ("dts","dca","dts"),
@@ -65,6 +65,48 @@ fn detect_and_decode_bundled_audio() {
     assert!(error.starts_with("Unsupported or damaged file"), "{error}");
 }
 
+#[test]
+fn decode_dsf_and_dsdiff_to_pcm() {
+    let decoder = tools();
+    let temp = tempfile::tempdir().unwrap();
+    let samples = vec![0x69; 4096 * 2 * 40];
+    let mut dsf = b"DSD ".to_vec();
+    dsf.extend(28_u64.to_le_bytes());
+    dsf.extend((92 + samples.len() as u64).to_le_bytes());
+    dsf.extend(0_u64.to_le_bytes());
+    dsf.extend(b"fmt ");
+    dsf.extend(52_u64.to_le_bytes());
+    for field in [1_u32, 0, 2, 2, 2_822_400, 1] { dsf.extend(field.to_le_bytes()); }
+    dsf.extend((samples.len() as u64 * 4).to_le_bytes());
+    dsf.extend(4096_u32.to_le_bytes());
+    dsf.extend(0_u32.to_le_bytes());
+    dsf.extend(b"data");
+    dsf.extend((12 + samples.len() as u64).to_le_bytes());
+    dsf.extend(&samples);
+    let path = temp.path().join("fixture.dsf");
+    std::fs::write(&path, dsf).unwrap();
+    validate_decode(&decoder,&path,"dsd_lsbf_planar");
+
+    fn chunk(id: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let mut chunk = id.to_vec();
+        chunk.extend((data.len() as u64).to_be_bytes());
+        chunk.extend(data);
+        if data.len() % 2 != 0 { chunk.push(0); }
+        chunk
+    }
+    let mut properties = b"SND ".to_vec();
+    properties.extend(chunk(b"FS  ", &2_822_400_u32.to_be_bytes()));
+    properties.extend(chunk(b"CHNL", b"\x00\x02SLFTSRGT"));
+    properties.extend(chunk(b"CMPR", b"DSD \x03DSD"));
+    let mut form = b"DSD ".to_vec();
+    form.extend(chunk(b"FVER", &0x0105_0000_u32.to_be_bytes()));
+    form.extend(chunk(b"PROP", &properties));
+    form.extend(chunk(b"DSD ", &samples));
+    let path = temp.path().join("fixture.dff");
+    std::fs::write(&path,chunk(b"FRM8",&form)).unwrap();
+    validate_decode(&decoder,&path,"dsd_msbf");
+}
+
 fn validate_decode(decoder: &Decoder, dest: &Path, codec: &str) {
     let item = decoder.probe(dest).unwrap_or_else(|error| panic!("{codec}: {error}"));
     assert_eq!(item.codec,codec);
@@ -74,6 +116,51 @@ fn validate_decode(decoder: &Decoder, dest: &Path, codec: &str) {
     process.stdout.take().unwrap().read_to_end(&mut pcm).unwrap();
     assert!(process.wait().unwrap().success(), "{codec}: decoder exited with an error");
     assert!(pcm.len() > 10000 && pcm.len() % 8 == 0, "{codec}: decoded stereo samples missing");
+}
+
+#[test]
+fn album_groups_separate_artists_and_artwork_overrides_persist() {
+    let decoder = tools();
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = temp.path().join("record.flac");
+    encode(&decoder,&fixture,"flac");
+    let mut item = decoder.probe(&fixture).unwrap();
+    let path = temp.path().join("library.db");
+    let conn = database::open(&path).unwrap();
+    database::store(&conn,&item,"","0",100).unwrap();
+    item.path = temp.path().join("other.flac").to_string_lossy().into_owned();
+    item.album_artist = "Different Album Artist".into();
+    database::store(&conn,&item,"","0",120).unwrap();
+
+    let groups = database::groups(&conn,"recent_albums",4,0).unwrap();
+    assert_eq!(groups.len(),2);
+    let newest = &groups[0];
+    assert_eq!(newest.subtitle,"Different Album Artist");
+    let found = database::query(&conn,"albums",&newest.key,"","album",0).unwrap();
+    assert_eq!(found.total,1);
+    assert_eq!(found.tracks[0].path,item.path);
+
+    let artwork = decoder.decode_cover(Path::new("ui/assets/hero.jpg")).unwrap();
+    assert!(artwork.starts_with(b"\xff\xd8\xff"));
+    database::set_artwork_override(&conn,newest.id,Some(&artwork)).unwrap();
+    drop(conn);
+    let conn = database::open(&path).unwrap();
+    assert_eq!(database::artwork_override(&conn,newest.id).unwrap(), Some(artwork));
+    database::set_artwork_override(&conn,newest.id,None).unwrap();
+    assert_eq!(database::artwork_override(&conn,newest.id).unwrap(),None);
+}
+
+#[test]
+fn stereo_ambience_keeps_the_mono_mix() {
+    let settings = Effects { surround:1.0,..Effects::default() };
+    let mut processor = Processor::new(settings,48000,0.0);
+    assert_eq!(processor.frame([0.5,-0.5],0.0,0.0),[0.5,-0.5]);
+    for _ in 1..624 {
+        assert_eq!(processor.frame([0.0,0.0],0.0,0.0),[0.0,0.0]);
+    }
+    let frame = processor.frame([0.0,0.0],0.0,0.0);
+    assert!(frame[0] > 0.1);
+    assert_eq!(frame[0] + frame[1],0.0);
 }
 
 #[test]
@@ -87,6 +174,7 @@ fn index_metadata_query_and_reconcile_folders() {
     encode(&decoder,&media,"flac");
     let mut conn = database::open(&temp.path().join("library.db")).unwrap();
     let folder = root.to_str().unwrap();
+    conn.execute("INSERT INTO roots VALUES(?)",[folder]).unwrap();
     assert_eq!(library::scan(&mut conn,&decoder,folder).unwrap(),(1,0));
     let scan = database::query(&conn,"songs","","aether fixture","album",0).unwrap();
     let item = &scan.tracks[0];

@@ -4,7 +4,7 @@
 <body>
 <div class="shell">
   <aside class="sidebar" aria-label="Sidebar">
-    <button class="brand" data-view="home" aria-label="Aether home"><img src="assets/mark.png" alt=""><span>Aether<small>MUSIC PLAYER</small></span></button>
+    <button class="brand" data-view="home" aria-label="Aether home"><img src="assets/mark.png" alt=""><span>Aether</span></button>
     <nav id="navigation" aria-label="Library"></nav>
     <div class="collection-head"><span>PLAYLISTS</span><button class="icon" data-action="new-playlist" title="New playlist" aria-label="New playlist"><i data-icon="plus"></i></button></div>
     <nav id="playlists" aria-label="Playlists"></nav>
@@ -16,13 +16,13 @@
       <label class="search"><i data-icon="search"></i><input id="search" type="search" placeholder="Search your library" aria-label="Search your library"><kbd id="search-key">Ctrl K</kbd></label>
       <div class="top-actions"><button class="icon" data-action="mini" title="Mini-player" aria-label="Mini-player"><i data-icon="mini"></i></button><button class="icon" data-view="queue" title="Queue" aria-label="Queue"><i data-icon="queue"></i></button><button class="solid" data-action="folders"><i data-icon="plus"></i><span>Add music</span></button></div>
     </header>
-    <main id="main" tabindex="-1"></main>
+    <main id="main" tabindex="-1" aria-label="Aether content"></main>
   </div>
   <footer class="player" aria-label="Player">
-    <button class="track-btn" data-view="now" title="Now playing"><span id="bar-art" class="art"><i data-icon="music"></i></span><span class="track-label"><strong id="bar-title">Nothing playing</strong><small id="bar-artist">Choose music from your library</small></span></button>
+    <div class="player-track"><button class="track-btn" data-view="now" title="Now playing"><span id="bar-art" class="art"><i data-icon="music"></i></span><span class="track-label"><strong id="bar-title">Nothing playing</strong><small id="bar-artist">Choose music from your library</small></span></button><button id="bar-favorite" class="icon" data-action="favorite" aria-label="Favorite" aria-pressed="false" title="Favorite" disabled><i data-icon="heart"></i></button></div>
     <div class="transport"><div class="buttons"><button class="icon" data-action="shuffle" title="Shuffle" aria-label="Shuffle" aria-pressed="false"><i data-icon="shuffle"></i></button><button class="icon" data-action="previous" title="Previous" aria-label="Previous"><i data-icon="previous"></i></button><button class="play" id="play" data-action="toggle" aria-label="Play"><i data-icon="play"></i></button><button class="icon" data-action="next" title="Next" aria-label="Next"><i data-icon="next"></i></button><button class="icon" data-action="repeat" title="Repeat off" aria-label="Repeat" aria-pressed="false"><i data-icon="repeat"></i></button></div>
-      <div class="seek"><time id="elapsed">0:00</time><input id="seek" type="range" min="0" max="1" step=".1" value="0" aria-label="Playback position" disabled><time id="duration">0:00</time></div></div>
-    <div class="player-tools"><button class="icon" data-view="now" title="Now playing" aria-label="Now playing"><i data-icon="visual"></i></button><button class="icon" data-action="audio-settings" title="Audio output" aria-label="Audio output"><i data-icon="speaker"></i></button><button class="icon" data-action="mute" title="Mute or unmute" aria-label="Mute or unmute"><i data-icon="volume"></i></button><input id="volume" type="range" min="0" max="1" step=".01" value=".8" aria-label="Volume"></div>
+      <div class="seek"><time id="elapsed">0:00</time><input id="seek" type="range" min="0" max="1" step=".1" value="0" aria-label="Playback position" disabled><time id="duration" aria-label="Time remaining">0:00</time></div></div>
+    <div class="player-tools"><button class="icon" data-view="now" title="Now playing" aria-label="Now playing"><i data-icon="visual"></i></button><button class="icon" data-view="queue" title="Queue" aria-label="Queue"><i data-icon="queue"></i></button><button class="icon" data-action="audio-settings" title="Audio output" aria-label="Audio output"><i data-icon="speaker"></i></button><button class="icon" data-action="mute" title="Mute or unmute" aria-label="Mute or unmute"><i data-icon="volume"></i></button><input id="volume" type="range" min="0" max="1" step=".01" value=".8" aria-label="Volume"></div>
   </footer>
 </div>
 <div id="toast" role="status" aria-live="polite"></div>

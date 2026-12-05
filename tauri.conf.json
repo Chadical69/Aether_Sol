@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Aether",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "identifier": "audio.aether.player",
   "build": {
     "frontendDist": "ui"
@@ -16,7 +16,7 @@
         "height": 900,
         "minWidth": 790,
         "minHeight": 620,
-        "backgroundColor": "#141416"
+        "backgroundColor": "#151417"
       }
     ],
     "security": {
@@ -55,11 +55,7 @@
           "ac3",
           "dts",
           "dsf",
-          "dff",
-          "mod",
-          "xm",
-          "it",
-          "s3m"
+          "dff"
         ],
         "name": "Audio",
         "role": "Viewer"

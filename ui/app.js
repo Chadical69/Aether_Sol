@@ -22,9 +22,9 @@ const eqPresets = {
   Jazz:[4,3,1,2,-1,-1,0,1,3,4], Classical:[4,3,2,1,-1,-1,0,2,3,4],
   Electronic:[5,4,1,0,-2,1,1,2,4,5], 'Bass Boost':[7,5,4,2,0,0,0,0,0,0], Vocal:[-2,-1,0,2,4,4,3,1,-1,-2]
 };
-const defaultFx = { eq:[...eqPresets.Flat], preamp:0, bass:0, width:1, balance:0, replay_gain:false, fade_in:0, fade_out:0, speed:1 };
+const defaultFx = { eq:[...eqPresets.Flat], preamp:0, bass:0, width:1, balance:0, surround:0, replay_gain:false, fade_in:0, fade_out:0, speed:1 };
 const defaults = { theme:'midnight', accent:'#e4ab68', volume:0.8, device:null, rate:null, crossfade:0, fx:defaultFx,
-  top:false, notifications:false, visual:'bars', presets:{}, eqName:'Flat' };
+  top:false, notifications:false, visual:'bars', metadata:'off', presets:{}, eqName:'Flat' };
 let prefs = {...defaults, fx:{...defaultFx}};
 let roots = [], playlists = [], favorites = new Set(), devices = [];
 let track = null, position = 0, playing = false, running = false, draggingSeek = false;
@@ -35,6 +35,8 @@ let recentRows = [], rowSource = { view:'songs',filter:'',text:'',sort:'recent' 
 let saveTimer, searchTimer, toastTimer, lastSaved = 0, lastError = '';
 let mediaFingerprint = '';
 const artCache = new Map(), tracks = new Map();
+const artRequests = [];
+let activeArtRequests = 0;
 const page = $('#main');
 
 function toast(message) {
@@ -50,17 +52,33 @@ const iconButton = (label, action, glyph, extras = '') =>
   `<button type="button" class="icon" data-action="${action}" title="${esc(label)}" aria-label="${esc(label)}" ${extras}>${icon(glyph)}</button>`;
 const fallback = (text, replacement) => text || replacement;
 const attr = (name, value) => ` data-${name}="${esc(value)}"`;
-const setTrack = item => { tracks.set(item.id, item); return item; };
+const setTrack = item => {
+  if (!tracks.has(item.id) && tracks.size >= 1024) tracks.delete(tracks.keys().next().value);
+  tracks.set(item.id, item);
+  return item;
+};
 async function getTrack(id) { return tracks.get(id) || setTrack(await invoke('get_track', {id})); }
 function art(id, glyph = 'music') {
   const hue = (id * 43 + 21) % 360;
   return `<span class="art" style="--art-hue:${hue}"${id ? attr('art',id) : ''}>${icon(glyph)}</span>`;
 }
 
+function loadQueuedArtwork() {
+  while (activeArtRequests < 3 && artRequests.length) {
+    const {id,resolve} = artRequests.shift();
+    activeArtRequests++;
+    invoke('art',{id}).then(resolve,() => resolve(null)).finally(() => {
+      activeArtRequests--;
+      loadQueuedArtwork();
+    });
+  }
+}
+
 function loadArt(id) {
   if (!artCache.has(id)) {
-    if (artCache.size > 160) artCache.delete(artCache.keys().next().value);
-    artCache.set(id, invoke('art', {id}).catch(() => null));
+    if (artCache.size >= 48) artCache.delete(artCache.keys().next().value);
+    artCache.set(id, new Promise(resolve => artRequests.push({id,resolve})));
+    loadQueuedArtwork();
   }
   return artCache.get(id);
 }
@@ -69,13 +87,16 @@ const artObserver = new IntersectionObserver(entries => {
     if (!isIntersecting) continue;
     artObserver.unobserve(target);
     const id = Number(target.dataset.art);
-    loadArt(id).then(src => {
-      if (!src || !target.isConnected || Number(target.dataset.art) !== id) return;
+    const artwork = loadArt(id);
+    artwork.then(src => {
+      if (!src || !target.isConnected || Number(target.dataset.art) !== id || artCache.get(id) !== artwork || target.querySelector('img')) return;
       const img = document.createElement('img');
       img.alt = '';
+      img.decoding = 'async';
       img.src = src;
       target.append(img);
-      if (target.closest('.now')) target.closest('.now').style.setProperty('--now-art', `url("${src}")`);
+      const stage = target.closest('.now');
+      if (stage) stage.style.setProperty('--now-art', `url("${src}")`);
     });
   }
 }, { rootMargin:'80px' });
@@ -85,7 +106,7 @@ function sidebar() {
   const link = view => `<button class="nav" data-view="${view}">${icon(views[view][1])}${views[view][0]}</button>`;
   $('#navigation').innerHTML = '<div class="side-label">Discover</div>' + ['home','history'].map(link).join('') +
     '<div class="side-label">Library</div>' + ['songs','albums','artists','genres','folders','favorites','queue','playlists'].map(link).join('');
-  $('#playlists').innerHTML = playlists.map(p => `<button class="nav" data-view="playlist" data-filter="${p.id}" title="${esc(p.name)}">${icon(p.rule ? 'visual' : 'playlist')}<span>${esc(p.name)}</span></button>`).join('');
+  $('#playlists').innerHTML = playlists.map(p => `<button class="nav" data-view="playlist" data-filter="${p.id}" ${p.rule ? '' : 'data-drop-playlist'} title="${esc(p.name)}">${icon(p.rule ? 'visual' : 'playlist')}<span>${esc(p.name)}</span></button>`).join('');
   for (const navButton of $$('.nav[data-view]')) {
     const active = navButton.dataset.view === current.view && (current.view !== 'playlist' || navButton.dataset.filter === current.filter);
     navButton.classList.toggle('active',active);
@@ -120,15 +141,15 @@ async function lookup(view, filter = '', text = '', offset = 0, order = sort) {
 function empty(title, detail, glyph='album', action='') {
   return `<div class="empty">${icon(glyph)}<div><strong>${esc(title)}</strong>${esc(detail)}</div>${action}</div>`;
 }
-function section(title, detail, action, content) {
-  return `<section class="section"><div class="section-head"><div><h2>${esc(title)}</h2>${detail ? '<p>' + esc(detail) + '</p>' : ''}</div>${action || ''}</div>${content}</section>`;
+function section(title, action, content) {
+  return `<section class="section"><div class="section-head"><h2>${esc(title)}</h2>${action || ''}</div>${content}</section>`;
 }
-function link(label, view) { return `<button class="quiet" data-view="${view}">${esc(label)} →</button>`; }
+function link(label, view) { return `<button class="quiet" data-view="${view}">${esc(label)}${icon('arrow')}</button>`; }
 function head(title, summary, tools = '') {
   return `<div class="page-head"><div><h1>${esc(title)}</h1>${summary ? '<p>' + esc(summary) + '</p>' : ''}</div><div class="toolbar">${tools}</div></div>`;
 }
 function card(label, description, id, type, extra, glyph) {
-  return `<button class="card" ${type} ${extra || ''}>${art(id,glyph)}<strong>${esc(label)}</strong><small>${esc(description)}</small></button>`;
+  return `<button class="card" ${type} ${extra || ''}>${art(id,glyph)}<span class="card-action">${icon(type.includes('play-row') ? 'play' : 'arrow')}</span><strong>${esc(label)}</strong><small>${esc(description)}</small></button>`;
 }
 function cards(items, compact = false) { return `<div class="cards${compact ? ' tight' : ''}">${items.join('')}</div>`; }
 function rows(items, scope = '', offset = 0) {
@@ -136,7 +157,7 @@ function rows(items, scope = '', offset = 0) {
   return `<div class="track-list"><div class="track-row list-head" aria-hidden="true"><span></span><span>Title</span><span>Album</span><span>Time</span><span></span><span></span></div>${items.map((item,index) =>
     `<div class="track-row" data-current="${item.id === track?.id}" ${scope ? `data-draggable="${scope}" data-index="${offset+index}"` : ''}>
     <button class="row-cover" data-action="${scope === 'queue' ? 'queue-play' : 'play-row'}" data-id="${item.id}" data-index="${offset+index}" aria-label="Play ${esc(item.title)}">${art(item.id)}</button>
-    <button class="primary" data-action="${scope === 'queue' ? 'queue-play' : 'play-row'}" data-id="${item.id}" data-index="${offset+index}"><strong>${esc(item.title)}</strong><small>${esc(fallback(item.artist,'Unknown artist'))}</small></button>
+    <button class="primary" draggable="true" data-action="${scope === 'queue' ? 'queue-play' : 'play-row'}" data-id="${item.id}" data-index="${offset+index}"><strong>${esc(item.title)}</strong><small>${esc(fallback(item.artist,'Unknown artist'))}</small></button>
     <span class="album">${esc(fallback(item.album,'—'))}</span><time>${time(item.duration)}</time>
     ${iconButton('Favorite','favorite','heart',`data-id="${item.id}" aria-pressed="${favorites.has(item.id)}"`)}
     ${iconButton(scope === 'queue' ? 'Remove from queue' : 'Track actions',scope === 'queue' ? 'queue-remove' : 'track-actions',scope === 'queue' ? 'close' : 'more',`data-id="${item.id}" data-index="${offset+index}"`)}
@@ -149,25 +170,31 @@ function pager(offset, total) {
 
 async function home() {
   const [newest, history, albums, liked] = await Promise.all([
-    lookup('songs','','',0,'recent'), lookup('history'), invoke('groups',{view:'albums',limit:4,offset:0}), lookup('favorites')
+    lookup('songs','','',0,'recent'), lookup('history'), invoke('groups',{view:'recent_albums',limit:4,offset:0}), lookup('favorites')
   ]);
   recentRows = newest.tracks;
   rowSource = { view:'songs',filter:'',text:'',sort:'recent' };
-  const featured = albums.filter(group => group.name).map(group => card(group.name, fallback(group.subtitle,`${group.count} tracks`),group.id,'data-action="open-group"',attr('view','albums') + attr('group',group.name),'album'));
+  const featured = albums.filter(group => group.name).map(group => card(group.name, fallback(group.subtitle,`${group.count} tracks`),group.id,'data-action="open-group"',attr('view','albums') + attr('group',group.key ?? group.name) + attr('group-title',group.name),'album'));
   const artists = new Map();
   for (const item of liked.tracks) if (item.artist && !artists.has(item.artist)) artists.set(item.artist,item);
   const choose = button('Add a folder','folders','folder','solid');
-  const open = button('Open files','files','plus');
-  const hero = `<section class="hero"><span class="eyebrow">Your music library</span><h1>Make time<br>for music.</h1><p>${newest.total ? `${newest.total.toLocaleString()} tracks in your collection. Pick up where you left off.` : 'Bring your collection together and listen to your music offline.'}</p><div class="toolbar">${newest.total ? button('Play library','play-library','play','solid') : choose}${open}</div></section>`;
+  const open = button('Open files','files','music');
+  const hero = `<section class="hero"><h1>Make time<br> <em>for music.</em></h1><p>${newest.total ? `${newest.total.toLocaleString()} ${newest.total === 1 ? 'track' : 'tracks'} in your library.` : 'Add your music to start listening offline.'}</p><div class="toolbar">${newest.total ? button('Play library','play-library','play','solid') : choose}${open}</div></section>`;
   const recent = newest.tracks.slice(0,4).map(item => card(item.title,fallback(item.artist,'Unknown artist'),item.id,'data-action="play-row"',attr('id',item.id),'music'));
   const previous = history.tracks.slice(0,4).map(item => card(item.title,fallback(item.artist,'Unknown artist'),item.id,'data-action="play-row"',attr('id',item.id),'history'));
   const artistCards = [...artists.values()].slice(0,4).map(item => card(item.artist,fallback(item.album,'Favorite artist'),item.id,'data-action="open-group"',attr('view','artists')+attr('group',item.artist),'artists'));
   const playlistCards = playlists.slice(0,4).map(item => card(item.name,item.rule ? 'Smart playlist' : `${item.count} tracks`,0,'data-view="playlist"',attr('filter',item.id),'playlist'));
-  return hero + section('Recently added','The latest additions to your library.',link('All songs','songs'),recent.length ? cards(recent,true) : empty('Your library is empty','Add a music folder or drag in audio files.','music',button('Open files','files','plus'))) +
-    section('Recently played','',link('Listening history','history'),previous.length ? cards(previous,true) : empty('No listening history yet','Tracks appear here after you play them.','history')) +
-    (featured.length ? section('Featured albums','',link('Browse albums','albums'),cards(featured,true)) : '') +
-    (artistCards.length ? section('Favorite artists','',link('Favorites','favorites'),cards(artistCards,true)) : '') +
-    (playlistCards.length ? section('Your playlists','',link('All playlists','playlists'),cards(playlistCards,true)) : '');
+  const shortcuts = [
+    ['songs','All songs','Browse your tracks'],
+    ['albums','Albums','Explore by release'],
+    ['playlists','Playlists','Open or create a mix']
+  ].map(([view,label,description]) => `<button class="library-link" data-view="${view}"><span class="library-icon">${icon(views[view][1])}</span><span><strong>${label}</strong><small>${description}</small></span>${icon('arrow')}</button>`).join('');
+  return hero +
+    (previous.length ? section('Recently played',link('Listening history','history'),cards(previous,true)) : '') +
+    (featured.length ? section('Recently added albums',link('Browse albums','albums'),cards(featured,true)) : '') +
+    (recent.length ? section('Recently added tracks',link('All songs','songs'),cards(recent,true)) : section('Your library','',`<div class="library-links">${shortcuts}</div>`)) +
+    (artistCards.length ? section('Favorite artists',link('Favorites','favorites'),cards(artistCards,true)) : '') +
+    (playlistCards.length ? section('Your playlists',link('All playlists','playlists'),cards(playlistCards,true)) : '');
 }
 
 async function browsePage() {
@@ -176,7 +203,7 @@ async function browsePage() {
     const items = await invoke('groups',{view,limit:150,offset});
     const names = items.map(group => {
       const name = view === 'folders' ? group.name.split(/[\\/]/).filter(Boolean).at(-1) : group.name;
-      return card(fallback(name,'Unknown'),view === 'albums' && group.subtitle ? group.subtitle : `${group.count} tracks`,group.id,'data-action="open-group"',attr('view',view)+attr('group',group.name),views[view][1]);
+      return card(fallback(name,'Unknown'),view === 'albums' && group.subtitle ? group.subtitle : `${group.count} tracks`,group.id,'data-action="open-group"',attr('view',view)+attr('group',group.key ?? group.name)+attr('group-title',name),views[view][1]);
     });
     return head(views[view][0],view === 'folders' ? `${roots.length} watched folders` : '',view === 'folders' ? button('Add folder','folders','folder') : '') +
       (names.length ? cards(names) : empty('Nothing here yet','Add music to populate your library.',views[view][1])) + pager(offset,offset + names.length + (names.length === 150 ? 1 : 0));
@@ -189,7 +216,7 @@ async function browsePage() {
   recentRows = data.tracks;
   rowSource = {view:queryView,filter:group,text,sort:order};
   const count = `${data.total.toLocaleString()} ${data.total === 1 ? 'track' : 'tracks'}`;
-  let title = Object.hasOwn(current,'group') ? fallback(group,'Unknown') : (views[view]?.[0] || 'Playlist');
+  let title = Object.hasOwn(current,'group') ? fallback(current.groupTitle,'Unknown') : (views[view]?.[0] || 'Playlist');
   let tools = button('Play','play-library','play','solid',data.tracks.length ? '' : 'disabled');
   let scope = '';
   if (view === 'playlist') {
@@ -204,8 +231,8 @@ async function browsePage() {
   return head(view === 'search' ? `Results for “${filter}”` : title,count,tools) + rows(data.tracks,scope,offset) + pager(offset,data.total);
 }
 
-function openGroup(view, group) {
-  current = {view,filter:'',group,offset:0};
+function openGroup(view, group, groupTitle = group) {
+  current = {view,filter:'',group,groupTitle,offset:0};
   nav = nav.slice(0,navIndex+1);
   nav.push(current);
   navIndex++;
@@ -256,10 +283,11 @@ async function nowPage() {
   if (nowPanel === 'queue') {
     const ids = queue.items.slice(queue.index+1,queue.index+8);
     const next = await Promise.all(ids.map(id => getTrack(id).catch(() => null)));
-    details = '<div class="lyrics">' + (next.filter(Boolean).map((item,i) => `<p><button data-action="queue-play" data-index="${queue.index+i+1}">${esc(item.title)}</button></p>`).join('') || '<p>No upcoming tracks.</p>') + '</div>' + link('Open queue','queue');
+    details = '<div class="up-next">' + (next.map((entry,i) => entry ? `<button class="queue-preview" data-action="queue-play" data-index="${queue.index+i+1}">${art(entry.id)}<span><strong>${esc(entry.title)}</strong><small>${esc(fallback(entry.artist,'Unknown artist'))}</small></span><time>${time(entry.duration)}</time></button>` : '').join('') || '<p class="muted">No upcoming tracks.</p>') + '</div>' + link('Open queue','queue');
   }
-  if (nowPanel === 'info') details = `<div class="lyrics"><p>${esc(fallback(item.album,'Unknown album'))}</p><p>${esc([item.album_artist,item.year,item.genre].filter(Boolean).join(' · '))}</p><p class="muted">${esc(item.path)}</p></div>${button('Edit tags','edit-tags','more','soft',attr('id',item.id))}`;
-  return `<section class="now"><div>${art(item.id,'album')}</div><div><div class="eyebrow">Now playing</div><h1>${esc(item.title)}</h1><p class="artist">${esc(fallback(item.artist,'Unknown artist'))}</p><canvas id="visual" aria-hidden="true"></canvas><div class="details">${codecDetails(item)}</div><div class="segment">${controls}</div>${details}</div></section>`;
+  if (nowPanel === 'info') details = `<dl class="track-info"><dt>Album</dt><dd>${esc(fallback(item.album,'Unknown album'))}</dd>${[['Album artist',item.album_artist],['Year',item.year],['Genre',item.genre],['File',item.path]].filter(([,value]) => value).map(([label,value]) => `<dt>${label}</dt><dd>${esc(value)}</dd>`).join('')}</dl><div class="toolbar">${button('Edit tags','edit-tags','more','soft',attr('id',item.id))}${button('Replace artwork','change-art','album','soft',attr('id',item.id))}</div>`;
+  const visual = prefs.visual === 'off' ? '' : '<div class="visual-frame"><canvas id="visual" aria-hidden="true"></canvas></div>';
+  return `<section class="now"><div class="now-cover">${art(item.id,'album')}</div><div class="now-content"><p class="eyebrow">Now playing</p><h1>${esc(item.title)}</h1><p class="artist">${esc(fallback(item.artist,'Unknown artist'))}</p><div class="details">${codecDetails(item)}</div>${visual}<div class="segment" aria-label="Now playing panels">${controls}</div><div class="now-panel">${details}</div></div></section>`;
 }
 
 const opt = (id,label,selected) => `<option value="${esc(id)}"${String(selected) === String(id) ? ' selected' : ''}>${esc(label)}</option>`;
@@ -275,7 +303,7 @@ function setting(title, content, id = '') { return `<section class="setting" ${i
 function settingsPage() {
   const appearance = setting('Appearance',field('Theme',prefSelect('theme',[['midnight','Midnight'],['amoled','AMOLED black'],['light','Light']],prefs.theme)) +
     field('Accent',`<input type="color" data-pref="accent" value="${esc(prefs.accent)}">`) +
-    field('Visualizer',prefSelect('visual',[['bars','Frequency bars'],['spectrum','Spectrum'],['wave','Waveform'],['circle','Circular spectrum'],['minimal','Minimal waveform']],prefs.visual)) +
+    field('Visualizer',prefSelect('visual',[['off','Off'],['bars','Frequency bars'],['spectrum','Spectrum'],['wave','Waveform'],['circle','Circular spectrum'],['minimal','Minimal waveform']],prefs.visual)) +
     field('Always on top',togglePref('top',prefs.top)));
   const audio = setting('Audio output',field('Device',prefSelect('device',[['','System default'],...devices.map(d => [d.index,`${d.name} · ${d.rate/1000} kHz · ${d.depth} bit`])],prefs.device ?? '')) +
     field('Requested sample rate',prefSelect('rate',[['','Device default'],...[44100,48000,88200,96000,176400,192000].map(rate=>[rate,rate/1000 + ' kHz'])],prefs.rate ?? '')) +
@@ -287,11 +315,12 @@ function settingsPage() {
   const effects = setting('Playback and effects',field('Playback speed',effectRange('speed',.5,2,.05)) +
     field('Crossfade (seconds)',`<input type="range" data-pref="crossfade" min="0" max="8" step=".5" value="${prefs.crossfade}"><output>${prefs.crossfade}</output>`) +
     field('Fade in (seconds)',effectRange('fade_in',0,8,.5)) + field('Fade out (seconds)',effectRange('fade_out',0,8,.5)) +
-    field('Bass boost (dB)',effectRange('bass',0,12,.5)) + field('Stereo width',effectRange('width',0,2,.05)) +
+    field('Bass boost (dB)',effectRange('bass',0,12,.5)) + field('Stereo width',effectRange('width',0,2,.05)) + field('Stereo ambience',effectRange('surround',0,1,.05)) +
     field('Balance',effectRange('balance',-1,1,.05)) + field('ReplayGain',togglePref('replay_gain',prefs.fx.replay_gain,'fx')));
   const folders = setting('Library folders',(roots.map(path => `<div class="field"><span title="${esc(path)}">${esc(path)}</span>${iconButton('Remove folder','remove-root','close',attr('path',path))}</div>`).join('') || '<p class="muted">No folders are being watched.</p>') +
     '<div class="toolbar">' + button('Add folder','folders','folder') + button('Refresh','refresh','history') + '</div>');
-  const metadata = setting('Metadata', '<p class="muted">Aether reads embedded artwork and cover images from the music folder. Tag and lyric edits are stored in your library.</p>' +
+  const metadata = setting('Metadata', field('Online provider',prefSelect('metadata',[['off','Off'],['musicbrainz','MusicBrainz']],prefs.metadata)) +
+    '<p class="muted">Lookups send the selected track’s title and artist to MusicBrainz. Cover Art Archive supplies optional artwork. Tag and lyric edits are stored in your library.</p>' +
     '<button class="quiet" data-view="duplicates">View possible duplicates →</button>');
   const keyboard = setting('Keyboard shortcuts','<div class="field"><span>Search</span><kbd>Ctrl / ⌘ + K</kbd></div><div class="field"><span>Play or pause</span><kbd>Space</kbd></div><div class="field"><span>Global transport</span><kbd>Ctrl / ⌘ + Shift + Space / ← / →</kbd></div>');
   const advanced = setting('Notifications and advanced',field('Track change alerts',togglePref('notifications',prefs.notifications)) +
@@ -317,6 +346,7 @@ async function render() {
   else html = await browsePage();
   if (pass !== revision) return;
   page.innerHTML = html;
+  page.dataset.view = mini ? 'mini' : view;
   observeArt(page);
   updateTransport();
 }
@@ -328,11 +358,32 @@ function applyTheme() {
   document.documentElement.style.setProperty('--ink',rgb[0]*.299 + rgb[1]*.587 + rgb[2]*.114 > 135 ? '#20140a' : '#fff8ed');
 }
 
+function paintRange(input) {
+  const ratio = (input.valueAsNumber - Number(input.min)) / (Number(input.max) - Number(input.min));
+  input.style.setProperty('--fill', `${Math.max(0,Math.min(1,ratio || 0)) * 100}%`);
+}
+
+function paintPosition(value) {
+  const seek = $('#seek');
+  const length = track?.duration || 0;
+  seek.max = length || 1;
+  seek.value = Math.min(value,length || 1);
+  $('#elapsed').textContent = time(value);
+  const remaining = length ? '−' + time(Math.max(0,length - value)) : '0:00';
+  $('#duration').textContent = remaining;
+  seek.setAttribute('aria-valuetext', time(value) + ' elapsed, ' + time(Math.max(0,length - value)) + ' remaining');
+  paintRange(seek);
+}
+
 function updateTransport() {
   $('#bar-title').textContent = track?.title || 'Nothing playing';
   $('#bar-artist').textContent = track?.artist || (track ? 'Unknown artist' : 'Choose music from your library');
   const target = $('#bar-art');
   const id = track?.id || 0;
+  const favorite = $('#bar-favorite');
+  favorite.dataset.id = id;
+  favorite.disabled = !id;
+  favorite.setAttribute('aria-pressed',String(favorites.has(id)));
   if (Number(target.dataset.art || 0) !== id) {
     target.replaceWith(document.createRange().createContextualFragment(art(id)));
     const currentArt = $('.track-btn .art');
@@ -363,12 +414,8 @@ function updateTransport() {
     mute.innerHTML = icon(muted ? 'mute' : 'volume');
   }
   $('#seek').disabled = !track?.duration;
-  if (!draggingSeek) {
-    $('#seek').max = track?.duration || 1;
-    $('#seek').value = Math.min(position,track?.duration || 1);
-    $('#elapsed').textContent = time(position);
-  }
-  $('#duration').textContent = time(track?.duration);
+  if (!draggingSeek) paintPosition(position);
+  paintRange($('#volume'));
   $$('[data-current]',page).forEach(row => { row.dataset.current = String(Number(row.querySelector('[data-id]')?.dataset.id) === track?.id); });
   syncMedia();
 }
@@ -499,7 +546,7 @@ async function poll() {
   busy = true;
   const sequence = transportRevision;
   try {
-    const visualize = current.view === 'now' && playing && !document.hidden && !mini;
+    const visualize = Boolean($('#visual')) && playing && !document.hidden;
     const status = await invoke('playback',{visualize});
     if (sequence !== transportRevision) return;
     const device = $('#output-detail');
@@ -529,20 +576,19 @@ async function poll() {
       return;
     }
     position = status.position;
-    if (!draggingSeek) {
-      $('#seek').value = Math.min(position,track?.duration || 1);
-      $('#elapsed').textContent = time(position);
-    }
-    if (visualize) draw($('#visual'),status.wave,prefs.visual,prefs.accent);
+    if (!draggingSeek) paintPosition(position);
+    if (visualize) draw($('#visual'),status.wave,prefs.visual,prefs.accent,status.output?.rate);
     if (timed.length && $('#lyrics')) {
       let index = -1;
       for (let i = 0; i < timed.length && timed[i].at <= position; i++) index = i;
       const line = index >= 0 ? $('#lyrics [data-index="' + index + '"]') : null;
-      if (line && !line.classList.contains('current')) {
+      if (!line || !line.classList.contains('current')) {
         $('#lyrics .current')?.classList.remove('current');
-        line.classList.add('current');
-        const panel = $('#lyrics');
-        panel.scrollTop = line.offsetTop - panel.offsetTop - panel.clientHeight/2;
+        if (line) {
+          line.classList.add('current');
+          const panel = $('#lyrics');
+          panel.scrollTop = line.offsetTop - panel.clientHeight / 2 + line.clientHeight / 2;
+        }
       }
     }
     if (playing && Date.now()-lastSaved > 4000) await saveSession();
@@ -606,7 +652,8 @@ async function editTags(id) {
 }
 async function trackActions(id,index) {
   const item = await getTrack(id);
-  const choices = [['next','Play next'],['queue','Add to queue'],['tags','Edit library tags']];
+  const choices = [['next','Play next'],['queue','Add to queue'],['tags','Edit library tags'],['art','Replace artwork']];
+  if (prefs.metadata === 'musicbrainz') choices.push(['metadata','Look up metadata']);
   const manual = playlists.filter(p => !p.rule);
   choices.push(...manual.map(p => ['list-'+p.id,'Add to '+p.name]));
   if (current.view === 'playlist' && !playlists.find(p => p.id === Number(current.filter))?.rule) choices.push(['remove','Remove from this playlist']);
@@ -614,12 +661,51 @@ async function trackActions(id,index) {
   const action = form?.get('action');
   if (action === 'next' || action === 'queue') { queue.add(id,action === 'next'); await refreshQueue(); toast(action === 'next' ? 'Up next' : 'Added to queue'); }
   if (action === 'tags') await editTags(id);
+  if (action === 'art') await changeArtwork(id);
+  if (action === 'metadata') await lookupMetadata(item);
   if (action?.startsWith('list-')) { await playlistAction('append',{id:Number(action.slice(5)),tracks:[id]}); await render(); toast('Added to playlist'); }
   if (action === 'remove') {
     await invoke('playlist_order',{id:Number(current.filter),from:index,to:null});
     playlists = await invoke('playlists');
     await render();
   }
+}
+function refreshArtwork(id) {
+  artCache.delete(id);
+  const barArt = $('#bar-art');
+  if (Number(barArt.dataset.art) === id) { barArt.querySelector('img')?.remove(); artObserver.observe(barArt); }
+}
+
+async function lookupMetadata(item) {
+  toast('Searching MusicBrainz…');
+  const matches = await invoke('find_metadata',{id:item.id});
+  if (!matches.length) { toast('No matching releases found.'); return; }
+  const options = matches.map((match,index) => opt(index,[match.title,match.artist,match.album,match.year].filter(Boolean).join(' · '),'')).join('');
+  const form = await dialog('Choose a MusicBrainz release',
+    `<label class="dialog-field"><span>Matching release</span><select name="match">${options}</select></label><label class="field"><span>Also download front cover</span><input name="cover" type="checkbox"></label>`,'Apply');
+  if (!form) return;
+  const choice = matches[Number(form.get('match'))];
+  const tags = {
+    title:choice.title, artist:choice.artist || item.artist, album:choice.album || item.album,
+    year:choice.year || item.year, album_artist:item.album_artist, genre:item.genre, track:item.track, disc:item.disc
+  };
+  const saved = setTrack(await invoke('apply_metadata',{id:item.id,tags,release:form.has('cover') ? choice.release : null}));
+  if (track?.id === item.id) track = saved;
+  if (form.has('cover')) refreshArtwork(item.id);
+  await render();
+  toast('Library metadata updated');
+}
+
+async function changeArtwork(id) {
+  const form = await dialog('Album artwork',`<label class="dialog-field"><span>Artwork source</span><select name="source"><option value="file">Choose a JPG or PNG</option><option value="default">Use original artwork</option></select></label>`,'Continue');
+  if (!form) return;
+  const useFile = form.get('source') === 'file';
+  const [path] = useFile ? await invoke('file_dialog',{kind:'artwork'}) : [];
+  if (useFile && !path) return;
+  await invoke('set_artwork',{id,path:path ?? null});
+  refreshArtwork(id);
+  await render();
+  toast(useFile ? 'Artwork updated' : 'Original artwork restored');
 }
 async function openSettings(focus = '') {
   devices = await invoke('devices');
@@ -637,8 +723,19 @@ const actions = {
   'queue-play': node => openIndex(Number(node.dataset.index)),
   'queue-remove': async node => { const index = Number(node.dataset.index); if (index === queue.index) { await invoke('stop'); running = false; playing = false; track = null; position = 0; } queue.remove(index); await refreshQueue(); },
   'clear-queue': async () => { queue.set([],-1); track = null; playing = false; running = false; position = 0; ++transportRevision; await invoke('stop'); await refreshQueue(); },
-  favorite: async node => { const id = Number(node.dataset.id); const value = !favorites.has(id); await invoke('favorite',{id,value}); if (value) favorites.add(id); else favorites.delete(id); await render(); },
-  'open-group': node => openGroup(node.dataset.view,node.dataset.group),
+  favorite: async node => {
+    const id = Number(node.dataset.id);
+    const value = !favorites.has(id);
+    await invoke('favorite',{id,value});
+    if (value) favorites.add(id); else favorites.delete(id);
+    if (['home','favorites'].includes(current.view)) await render();
+    else {
+      $$('[data-action=favorite]').filter(button => Number(button.dataset.id) === id)
+        .forEach(button => button.setAttribute('aria-pressed',String(value)));
+      updateTransport();
+    }
+  },
+  'open-group': node => openGroup(node.dataset.view,node.dataset.group,node.dataset.groupTitle),
   'page-back': () => paginate(-150), 'page-next': () => paginate(150),
   folders: async () => { for (const path of await invoke('file_dialog',{kind:'folders'})) { roots = await invoke('add_root',{path}); } await render(); },
   files: async () => importFiles(await invoke('file_dialog',{kind:'audio'}),true),
@@ -649,6 +746,7 @@ const actions = {
   'export-playlist': async () => { if (await invoke('export_playlist',{id:Number(current.filter)})) toast('Playlist exported'); },
   'track-actions': node => trackActions(Number(node.dataset.id),Number(node.dataset.index)),
   'edit-tags': node => editTags(Number(node.dataset.id)),
+  'change-art': node => changeArtwork(Number(node.dataset.id)),
   'now-panel': async node => { nowPanel = node.dataset.panel; await render(); },
   'edit-lyrics': async () => {
     const id = track.id;
@@ -694,6 +792,38 @@ document.addEventListener('click', event => {
     run(() => node.dataset.view === 'settings' ? openSettings() : go(node.dataset.view,node.dataset.filter));
   }
 });
+const trackDragType = 'application/x-aether-track';
+page.addEventListener('dragstart', event => {
+  const source = event.target.closest('.track-row .primary');
+  if (!source || !event.dataTransfer) return;
+  event.dataTransfer.effectAllowed = 'copy';
+  event.dataTransfer.setData(trackDragType,source.dataset.id);
+});
+const playlistNav = $('#playlists');
+playlistNav.addEventListener('dragover', event => {
+  const target = event.target.closest('[data-drop-playlist]');
+  if (!target || !event.dataTransfer?.types.includes(trackDragType)) return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = 'copy';
+  target.classList.add('drop-target');
+});
+playlistNav.addEventListener('dragleave', event => {
+  const target = event.target.closest('[data-drop-playlist]');
+  if (target && !target.contains(event.relatedTarget)) target.classList.remove('drop-target');
+});
+playlistNav.addEventListener('drop', event => {
+  const target = event.target.closest('[data-drop-playlist]');
+  if (!target || !event.dataTransfer?.types.includes(trackDragType)) return;
+  event.preventDefault();
+  target.classList.remove('drop-target');
+  const id = Number(event.dataTransfer.getData(trackDragType));
+  if (!Number.isSafeInteger(id) || id <= 0) return;
+  run(async () => {
+    await playlistAction('append',{id:Number(target.dataset.filter),tracks:[id]});
+    await render();
+    toast('Added to playlist');
+  });
+});
 $('#search').addEventListener('input', event => {
   clearTimeout(searchTimer);
   const value = event.target.value.trim();
@@ -718,7 +848,7 @@ document.addEventListener('keydown', event => {
   if (event.key === 'MediaTrackPrevious') run(previous);
   if (event.key === 'MediaTrackNext') run(() => next());
 });
-$('#seek').addEventListener('input',event => { draggingSeek = true; $('#elapsed').textContent = time(Number(event.target.value)); });
+$('#seek').addEventListener('input',event => { draggingSeek = true; paintPosition(event.target.valueAsNumber); });
 $('#seek').addEventListener('change',event => { draggingSeek = false; run(() => seekTo(Number(event.target.value))); });
 $('#seek').addEventListener('pointercancel',() => { draggingSeek = false; });
 $('#volume').addEventListener('input',event => run(() => loudness(Number(event.target.value))));
@@ -838,7 +968,12 @@ async function start() {
   if (initial.files.length) await importFiles(initial.files,true);
   else await render();
   await invoke('frontend_ready');
-  setInterval(() => run(poll),120);
+  const tick = async () => {
+    await run(poll);
+    const animate = playing && Boolean($('#visual')) && !document.hidden;
+    setTimeout(tick,animate ? 45 : running && playing ? 150 : 400);
+  };
+  tick();
 }
 run(start);
 

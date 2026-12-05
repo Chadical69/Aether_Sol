@@ -9,6 +9,7 @@ pub struct Effects {
     pub preamp: f32,
     pub bass: f32,
     pub width: f32,
+    pub surround: f32,
     pub balance: f32,
     pub replay_gain: bool,
     pub fade_in: f32,
@@ -18,7 +19,7 @@ pub struct Effects {
 
 impl Default for Effects {
     fn default() -> Self {
-        Self { eq: [0.0; 10], preamp: 0.0, bass: 0.0, width: 1.0, balance: 0.0,
+        Self { eq: [0.0; 10], preamp: 0.0, bass: 0.0, width: 1.0, surround: 0.0, balance: 0.0,
             replay_gain: false, fade_in: 0.0, fade_out: 0.0, speed: 1.0 }
     }
 }
@@ -50,6 +51,8 @@ pub struct Processor {
     active: [bool; 10],
     effects: Effects,
     gain: f32,
+    ambience: Vec<f32>,
+    ambience_cursor: usize,
 }
 
 impl Processor {
@@ -58,7 +61,8 @@ impl Processor {
         let peaks = std::array::from_fn(|i| Peak::new(BANDS[i], gains[i], rate));
         let active = gains.map(|gain| gain.abs() > 0.001);
         let gain = 10.0_f32.powf((effects.preamp.clamp(-24.0, 12.0) + if effects.replay_gain { track_gain.clamp(-24.0, 12.0) } else { 0.0 }) / 20.0);
-        Self { peaks, active, effects, gain }
+        let ambience = if effects.surround > 0.0 { vec![0.0; (rate as usize * 13 / 1_000).max(1)] } else { Vec::new() };
+        Self { peaks, active, effects, gain, ambience, ambience_cursor: 0 }
     }
     pub fn frame(&mut self, mut frame: [f32; 2], position: f64, duration: f64) -> [f32; 2] {
         for (i, sample) in frame.iter_mut().enumerate() {
@@ -68,7 +72,14 @@ impl Processor {
             }
         }
         let mid = (frame[0] + frame[1]) * 0.5;
-        let side = (frame[0] - frame[1]) * 0.5 * self.effects.width.clamp(0.0, 2.0);
+        let difference = (frame[0] - frame[1]) * 0.5;
+        let mut side = difference * self.effects.width.clamp(0.0, 2.0);
+        if !self.ambience.is_empty() {
+            // The delayed difference widens the stereo image while canceling in a mono downmix.
+            side += self.ambience[self.ambience_cursor] * self.effects.surround.clamp(0.0, 1.0) * 0.35;
+            self.ambience[self.ambience_cursor] = difference;
+            self.ambience_cursor = (self.ambience_cursor + 1) % self.ambience.len();
+        }
         let fade_in = if self.effects.fade_in > 0.0 { (position as f32 / self.effects.fade_in).clamp(0.0, 1.0) } else { 1.0 };
         let fade_out = if self.effects.fade_out > 0.0 && duration > 0.0 { ((duration - position) as f32 / self.effects.fade_out).clamp(0.0, 1.0) } else { 1.0 };
         let gain = self.gain * fade_in * fade_out;

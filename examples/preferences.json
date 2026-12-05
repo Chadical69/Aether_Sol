@@ -1,0 +1,26 @@
+{
+  "theme": "midnight",
+  "accent": "#e4ab68",
+  "volume": 0.8,
+  "device": null,
+  "rate": null,
+  "crossfade": 0,
+  "fx": {
+    "eq": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    "preamp": 0,
+    "bass": 0,
+    "width": 1,
+    "balance": 0,
+    "surround": 0,
+    "replay_gain": false,
+    "fade_in": 0,
+    "fade_out": 0,
+    "speed": 1
+  },
+  "top": false,
+  "notifications": false,
+  "visual": "bars",
+  "metadata": "off",
+  "presets": {},
+  "eqName": "Flat"
+}

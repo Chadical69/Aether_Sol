@@ -9,12 +9,13 @@
 | FFmpeg and FFprobe | Local codec detection, decoding, audio rate conversion and metadata |
 | notify, walkdir and rfd | File watching, recursive traversal, and native file dialogs |
 | Souvlaki and Tauri global shortcuts | Desktop transport actions and configurable platform registration support |
+| reqwest with Rustls | HTTPS requests for optional MusicBrainz metadata and Cover Art Archive |
 
-The application has no CDN, streaming account, or external service requirement. The Windows portable package uses the system WebView2 Runtime. The installer can provision WebView2 if it is missing. The AppImage targets the Ubuntu 22.04 generation and a compatible Linux desktop and sound setup.
+Local playback and indexing work offline. Optional metadata lookup uses [MusicBrainz](https://musicbrainz.org/doc/MusicBrainz_API) and the [Cover Art Archive](https://musicbrainz.org/doc/Cover_Art_Archive/API), and starts from the track actions menu after the user enables it. The Windows portable package uses the system WebView2 Runtime. The installer can provision WebView2 if it is missing. The AppImage targets the Ubuntu 22.04 generation and a compatible Linux desktop and sound setup.
 
 ## Codec coverage
 
-The CI fixture suite targets MP3, 24-bit PCM WAV, FLAC, AAC, ALAC in M4A, Vorbis, Opus, WMA v2, 24-bit AIFF, WavPack, TTA, MP2, AC-3 and DTS. Passing GitHub Actions runs are the evidence for that matrix. FFmpeg also contains native APE and DSD decoding paths. Treat APE, DSF and DFF coverage as unverified for Aether until explicit fixtures pass. MIDI and tracker playback are outside the shipped source configuration. Codec recognition is based on content; any accepted file may still fail if it is damaged or its codec variant is unsupported.
+The bundled Windows FFmpeg 8.1.1 decoded generated fixtures for MP3, 24-bit PCM WAV, FLAC, AAC, AAC in M4A, ALAC in M4A, Vorbis, Opus, WMA v2, 24-bit AIFF, WavPack, TTA, MP2, AC-3, DTS, DSF and DFF. The Rust test suite covers those codec families. DSF and DFF go through PCM conversion. FFmpeg reports APE decoding capability. A fixture-based APE check remains open. MIDI and tracker playback require additional decoder support. Codec recognition is based on content, and damaged files and unsupported variants can still produce a playback error.
 
 ## FFmpeg attribution
 

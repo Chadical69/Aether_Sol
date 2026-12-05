@@ -6,15 +6,21 @@ use std::path::Path;
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 #[derive(Serialize)]
-pub struct Group { pub name: String, pub count: u32, pub id: i64, pub subtitle: String }
+pub struct Group { pub name: String, pub key: String, pub count: u32, pub id: i64, pub subtitle: String }
 
 #[derive(Serialize)]
 pub struct Search { pub tracks: Vec<Track>, pub total: u64 }
 
-pub fn open(path: &Path) -> Result<Connection> {
+pub fn connect(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path)?;
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
-    conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
+    conn.execute_batch("PRAGMA foreign_keys=ON;")?;
+    Ok(conn)
+}
+
+pub fn open(path: &Path) -> Result<Connection> {
+    let conn = connect(path)?;
+    conn.execute_batch("PRAGMA journal_mode=WAL;
         CREATE TABLE IF NOT EXISTS roots (path TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS directory_stamps (root TEXT REFERENCES roots(path) ON DELETE CASCADE,
             path TEXT NOT NULL, stamp TEXT NOT NULL, PRIMARY KEY(root,path));
@@ -45,6 +51,7 @@ pub fn open(path: &Path) -> Result<Connection> {
         CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS lyric_overrides (id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE, text TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS tag_overrides (id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE, data TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS artwork_overrides (id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE, image BLOB NOT NULL);
     ")?;
     Ok(conn)
 }
@@ -80,6 +87,8 @@ pub fn phrase(value: &str) -> String {
         .map(|word| format!("\"{word}\"*")).collect::<Vec<_>>().join(" AND ")
 }
 
+const ALBUM_ARTIST: &str = "COALESCE(NULLIF(json_extract(t.data,'$.album_artist'),''),t.artist)";
+
 fn selection(view: &str, filter: &str, text: &str, sort: &str) -> (String, Vec<String>, &'static str) {
     let mut from = "FROM tracks t WHERE 1=1".to_owned();
     let mut args = Vec::new();
@@ -100,7 +109,17 @@ fn selection(view: &str, filter: &str, text: &str, sort: &str) -> (String, Vec<S
         _ => "",
     };
     from.push_str(condition);
-    if condition.contains('?') { args.push(filter.to_owned()); }
+    if view == "albums" {
+        if let Ok((album, artist)) = serde_json::from_str::<(String,String)>(filter) {
+            args.push(album);
+            from.push_str(&format!(" AND {ALBUM_ARTIST}=? COLLATE NOCASE"));
+            args.push(artist);
+        } else {
+            args.push(filter.to_owned());
+        }
+    } else if condition.contains('?') {
+        args.push(filter.to_owned());
+    }
     let order = match (view, sort) {
         ("history", _) => "(SELECT played FROM history h WHERE h.id=t.id) DESC",
         (_, "title") => "t.title COLLATE NOCASE",
@@ -133,10 +152,39 @@ pub fn query(conn: &Connection, view: &str, filter: &str, text: &str, sort: &str
 }
 
 pub fn groups(conn: &Connection, view: &str, limit: u32, offset: u32) -> Result<Vec<Group>> {
-    let col = match view { "albums" => "album", "artists" => "artist", "genres" => "genre", "folders" => "folder", _ => return Ok(Vec::new()) };
-    let mut stmt = conn.prepare(&format!("SELECT {col},count(*),min(id),min(artist) FROM tracks GROUP BY {col} COLLATE NOCASE ORDER BY {col} COLLATE NOCASE LIMIT ? OFFSET ?"))?;
-    let rows = stmt.query_map(params![limit.min(500),offset], |r| Ok(Group { name:r.get(0)?,count:r.get(1)?,id:r.get(2)?,subtitle:r.get(3)? }))?;
+    let sql = if matches!(view, "albums" | "recent_albums") {
+        let (condition, order) = if view == "recent_albums" {
+            ("WHERE t.album <> ''", "max(t.added) DESC,max(t.id) DESC")
+        } else {
+            ("", "t.album COLLATE NOCASE,subtitle COLLATE NOCASE")
+        };
+        format!("SELECT t.album,count(*),min(t.id),{ALBUM_ARTIST} AS subtitle,json_array(t.album,{ALBUM_ARTIST})
+            FROM tracks t {condition} GROUP BY t.album COLLATE NOCASE,{ALBUM_ARTIST} COLLATE NOCASE
+            ORDER BY {order} LIMIT ? OFFSET ?")
+    } else {
+        let col = match view { "artists" => "artist", "genres" => "genre", "folders" => "folder", _ => return Ok(Vec::new()) };
+        format!("SELECT {col},count(*),min(id),min(artist),{col} FROM tracks
+            GROUP BY {col} COLLATE NOCASE ORDER BY {col} COLLATE NOCASE LIMIT ? OFFSET ?")
+    };
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(params![limit.min(500),offset], |r| Ok(Group {
+        name:r.get(0)?,count:r.get(1)?,id:r.get(2)?,subtitle:r.get(3)?,key:r.get(4)?
+    }))?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+pub fn artwork_override(conn: &Connection, id: i64) -> Result<Option<Vec<u8>>> {
+    Ok(conn.query_row("SELECT image FROM artwork_overrides WHERE id=?", [id], |row| row.get(0)).optional()?)
+}
+
+pub fn set_artwork_override(conn: &Connection, id: i64, bytes: Option<&[u8]>) -> Result<()> {
+    if let Some(bytes) = bytes {
+        conn.execute("INSERT INTO artwork_overrides VALUES(?,?) ON CONFLICT(id) DO UPDATE SET image=excluded.image",
+            params![id,bytes])?;
+    } else {
+        conn.execute("DELETE FROM artwork_overrides WHERE id=?", [id])?;
+    }
+    Ok(())
 }
 
 pub fn setting(conn: &Connection, key: &str) -> Result<serde_json::Value> {
@@ -163,12 +211,17 @@ impl Tags {
 }
 
 pub fn edit(conn: &mut Connection, id: i64, tags: Tags) -> Result<()> {
+    edit_with_artwork(conn, id, tags, None)
+}
+
+pub fn edit_with_artwork(conn: &mut Connection, id: i64, tags: Tags, artwork: Option<&[u8]>) -> Result<()> {
     let tx = conn.transaction()?;
     let mut item = track(&tx, id)?;
     tx.execute("INSERT INTO tag_overrides VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data", params![id,serde_json::to_string(&tags)?])?;
     tags.apply(&mut item);
     tx.execute("UPDATE tracks SET title=?,artist=?,album=?,genre=?,data=? WHERE id=?",
         params![item.title,item.artist,item.album,item.genre,serde_json::to_string(&item)?,id])?;
+    if let Some(bytes) = artwork { set_artwork_override(&tx, id, Some(bytes))?; }
     tx.commit()?;
     Ok(())
 }

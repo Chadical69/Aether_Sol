@@ -51,13 +51,19 @@ pub fn import(conn: &rusqlite::Connection, decoder: &Decoder, path: &Path, root:
         |r| Ok((r.get::<_, i64>(0)?,r.get::<_, String>(1)?,r.get::<_, u64>(2)?,r.get::<_, String>(3)?))).optional()?;
     if let Some((id, old, bytes, original_root)) = &existing {
         if *old == stamp && *bytes == meta.len() {
-            if original_root.is_empty() && !root.is_empty() { conn.execute("UPDATE tracks SET root=? WHERE id=?", params![root,id])?; }
+            if original_root.is_empty() && !root.is_empty() {
+                conn.execute("UPDATE tracks SET root=? WHERE id=? AND EXISTS(SELECT 1 FROM roots WHERE path=?)",
+                    params![root,id,root])?;
+            }
             return Ok(*id);
         }
     }
     let item = decoder.probe(&path)?;
     let origin = if root.is_empty() { existing.as_ref().map(|v| v.3.as_str()).unwrap_or("") } else { root };
     let tx = conn.unchecked_transaction()?;
+    if !origin.is_empty() && tx.query_row("SELECT 1 FROM roots WHERE path=?", [origin], |_| Ok(())).optional()?.is_none() {
+        return Err("Music folder was removed".into());
+    }
     if existing.is_none() && !origin.is_empty() {
         let moved = {
             let mut stmt = tx.prepare("SELECT id,path FROM tracks WHERE root=? AND stamp=? AND bytes=? AND title=? AND artist=?")?;
@@ -126,8 +132,13 @@ pub fn start(db: PathBuf, decoder: Decoder, emit: impl Fn(String) + Send + 'stat
     let (tx, rx) = mpsc::channel();
     let events = tx.clone();
     std::thread::spawn(move || {
-        let mut conn = match database::open(&db) { Ok(conn) => conn, Err(e) => { emit(e.to_string()); return; } };
+        let mut conn = match database::connect(&db) { Ok(conn) => conn, Err(e) => { emit(e.to_string()); return; } };
         let mut offline_changes = roots_changed_while_closed(&conn).unwrap_or_default();
+        if let Ok(mut stmt) = conn.prepare("SELECT path FROM roots WHERE NOT EXISTS(SELECT 1 FROM directory_stamps WHERE root=roots.path)") {
+            if let Ok(rows) = stmt.query_map([], |row| row.get::<_,String>(0)) {
+                offline_changes.extend(rows.filter_map(Result::ok));
+            }
+        }
         let mut watcher: Option<RecommendedWatcher> = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
             if let Ok(event) = event {
                 if event.kind.is_create() || event.kind.is_modify() || event.kind.is_remove() || event.need_rescan() {

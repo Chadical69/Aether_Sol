@@ -104,8 +104,13 @@ impl Decoder {
 
     pub fn pcm(&self, track: &Track, offset: f64, rate: u32, speed: f32) -> Result<Child, String> {
         let speed = speed.clamp(0.5, 2.0);
-        command(&self.ffmpeg).args(["-nostdin", "-v", "error", "-protocol_whitelist", "file,pipe", "-ss", &offset.to_string(), "-i"])
-            .arg(&track.path).args(["-map", "0:a:0", "-vn", "-af", &format!("atempo={speed}"), "-f", "f32le", "-ac", "2", "-ar", &rate.to_string(), "pipe:1"])
+        let mut decode = command(&self.ffmpeg);
+        decode.args(["-nostdin", "-v", "error", "-protocol_whitelist", "file,pipe", "-ss", &offset.to_string(), "-i"])
+            .arg(&track.path).args(["-map", "0:a:0", "-vn"]);
+        if (speed - 1.0).abs() > f32::EPSILON {
+            decode.args(["-af", &format!("atempo={speed}")]);
+        }
+        decode.args(["-f", "f32le", "-ac", "2", "-ar", &rate.to_string(), "pipe:1"])
             .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())
     }
 
@@ -118,8 +123,12 @@ impl Decoder {
             }
         }
         if !track.artwork { return Ok(Vec::new()); }
+        self.decode_cover(Path::new(&track.path))
+    }
+
+    pub fn decode_cover(&self, path: &Path) -> Result<Vec<u8>, String> {
         let mut child = command(&self.ffmpeg).args(["-nostdin", "-v", "error", "-protocol_whitelist", "file,pipe", "-i"])
-            .arg(&track.path).args(["-map", "0:v:0", "-frames:v", "1", "-vf", "scale=768:768:force_original_aspect_ratio=decrease", "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"])
+            .arg(path).args(["-map", "0:v:0", "-frames:v", "1", "-vf", "scale=768:768:force_original_aspect_ratio=decrease", "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"])
             .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
         let mut bytes = Vec::new();
         let result = child.stdout.take().ok_or("Artwork pipe unavailable")?.take(4_000_001).read_to_end(&mut bytes);
