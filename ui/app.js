@@ -14,7 +14,7 @@ const time = seconds => {
   return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
 };
 const views = {
-  home:['Home','home'], history:['Recently Played','history'], songs:['All Songs','music'],
+  home:['Home','home'], history:['Recently played','history'], songs:['All songs','music'],
   albums:['Albums','album'], artists:['Artists','artists'], genres:['Genres','genre'],
   folders:['Folders','folder'], favorites:['Favorites','heart'], queue:['Queue','queue'],
   playlists:['Playlists','playlist'], duplicates:['Possible Duplicates','album'], settings:['Settings','settings'], now:['Now Playing','visual'], search:['Search','search']
@@ -28,6 +28,7 @@ const defaultFx = { eq:[...eqPresets.Flat], filters:[], preamp:0, bass:0, width:
 const defaults = { theme:'midnight', accent:'#e4ab68', volume:0.8, device:null, rate:null, crossfade:0, fx:defaultFx,
   top:false, notifications:false, visual:'bars', metadata:'off', presets:{}, eqName:'Flat' };
 let prefs = {...defaults, fx:{...defaultFx}};
+const themeAccent = () => prefs.theme === 'aurora' ? '#8fd8b8' : prefs.accent;
 let roots = [], playlists = [], favorites = new Set(), devices = [];
 let track = null, position = 0, playing = false, running = false, draggingSeek = false;
 let queue = new Queue(), bufferedNext = -1, transition = 0, transportRevision = 0;
@@ -64,8 +65,7 @@ const setTrack = item => {
 };
 async function getTrack(id) { return tracks.get(id) || setTrack(await invoke('get_track', {id})); }
 function art(id, glyph = 'music') {
-  const hue = (id * 43 + 21) % 360;
-  return `<span class="art" style="--art-hue:${hue}"${id ? attr('art',id) : ''}>${icon(glyph)}</span>`;
+  return `<span class="art"${id ? attr('art',id) : ''}>${icon(glyph)}</span>`;
 }
 
 function loadQueuedArtwork() {
@@ -184,7 +184,7 @@ async function home() {
   for (const item of liked.tracks) if (item.artist && !artists.has(item.artist)) artists.set(item.artist,item);
   const choose = button('Add a folder','folders','folder','solid');
   const open = button('Open files','files','music');
-  const hero = `<section class="hero"><h1>Make time<br> <em>for music.</em></h1><p>${newest.total ? `${newest.total.toLocaleString()} ${newest.total === 1 ? 'track' : 'tracks'} in your library.` : 'Add your music to start listening offline.'}</p><div class="toolbar">${newest.total ? button('Play library','play-library','play','solid') : choose}${open}</div></section>`;
+  const hero = `<section class="hero"><h1>Your music library</h1><p>${newest.total ? `${newest.total.toLocaleString()} ${newest.total === 1 ? 'track' : 'tracks'} in your collection` : 'Add your music to listen offline'}</p><div class="toolbar">${newest.total ? button('Play library','play-library','play','solid') : choose}${open}</div></section>`;
   const recent = newest.tracks.slice(0,4).map(item => card(item.title,fallback(item.artist,'Unknown artist'),item.id,'data-action="play-row"',attr('id',item.id),'music'));
   const previous = history.tracks.slice(0,4).map(item => card(item.title,fallback(item.artist,'Unknown artist'),item.id,'data-action="play-row"',attr('id',item.id),'history'));
   const artistCards = [...artists.values()].slice(0,4).map(item => card(item.artist,fallback(item.album,'Favorite artist'),item.id,'data-action="open-group"',attr('view','artists')+attr('group',item.artist),'artists'));
@@ -197,7 +197,7 @@ async function home() {
   return hero +
     (previous.length ? section('Recently played',link('Listening history','history'),cards(previous,true)) : '') +
     (featured.length ? section('Recently added albums',link('Browse albums','albums'),cards(featured,true)) : '') +
-    (recent.length ? section('Recently added tracks',link('All songs','songs'),cards(recent,true)) : section('Your library','',`<div class="library-links">${shortcuts}</div>`)) +
+    (recent.length ? section('Recently added tracks',link('All songs','songs'),cards(recent,true)) : section('Browse library','',`<div class="library-links">${shortcuts}</div>`)) +
     (artistCards.length ? section('Favorite artists',link('Favorites','favorites'),cards(artistCards,true)) : '') +
     (playlistCards.length ? section('Your playlists',link('All playlists','playlists'),cards(playlistCards,true)) : '');
 }
@@ -369,8 +369,8 @@ function equalizerControls() {
     tools + '<input type="file" id="eq-file" accept=".txt,.eq,text/plain" hidden aria-label="Equalizer preset file">' + browser);
 }
 function settingsPage() {
-  const appearance = setting('Appearance',field('Theme',prefSelect('theme',[['midnight','Midnight'],['amoled','AMOLED black'],['light','Light']],prefs.theme)) +
-    field('Accent',`<input type="color" data-pref="accent" value="${esc(prefs.accent)}">`) +
+  const appearance = setting('Appearance',field('Theme',prefSelect('theme',[['midnight','Midnight'],['aurora','Aurora'],['amoled','AMOLED black'],['light','Light']],prefs.theme)) +
+    field('Accent',`<input type="color" data-pref="accent" value="${esc(themeAccent())}" title="Aurora uses its mint theme accent"${prefs.theme === 'aurora' ? ' disabled' : ''}>`) +
     field('Visualizer',prefSelect('visual',[['off','Off'],['bars','Frequency bars'],['spectrum','Spectrum'],['wave','Waveform'],['circle','Circular spectrum'],['minimal','Minimal waveform']],prefs.visual)) +
     field('Always on top',togglePref('top',prefs.top)));
   const audio = setting('Audio output',field('Device',prefSelect('device',[['','System default'],...devices.map(d => [d.index,`${d.name} · ${d.rate/1000} kHz · ${d.depth} bit`])],prefs.device ?? '')) +
@@ -420,9 +420,15 @@ async function render() {
 
 function applyTheme() {
   document.documentElement.dataset.theme = prefs.theme;
-  document.documentElement.style.setProperty('--accent',prefs.accent);
-  const rgb = prefs.accent.match(/[a-f\d]{2}/gi)?.map(part => parseInt(part,16)) || [228,171,104];
+  const accent = themeAccent();
+  document.documentElement.style.setProperty('--accent',accent);
+  const rgb = accent.match(/[a-f\d]{2}/gi)?.map(part => parseInt(part,16)) || [228,171,104];
   document.documentElement.style.setProperty('--ink',rgb[0]*.299 + rgb[1]*.587 + rgb[2]*.114 > 135 ? '#20140a' : '#fff8ed');
+  const picker = $('[data-pref=accent]');
+  if (picker) {
+    picker.value = accent;
+    picker.disabled = prefs.theme === 'aurora';
+  }
 }
 
 function paintRange(input) {
@@ -650,7 +656,7 @@ async function poll() {
     }
     position = status.position;
     if (!draggingSeek) paintPosition(position);
-    if (visualize) draw($('#visual'),status.wave,prefs.visual,prefs.accent,status.output?.rate);
+    if (visualize) draw($('#visual'),status.wave,prefs.visual,themeAccent(),status.output?.rate);
     syncLyrics(playing && !status.paused);
     if (playing && Date.now()-lastSaved > 4000) await saveSession();
   } finally { busy = false; }

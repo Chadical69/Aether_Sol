@@ -37,6 +37,8 @@ Use `cargo generate-lockfile` on a fresh checkout that lacks a lockfile. The NSI
 
 Select **Add music** to index one or more folders recursively. **Open files** and file drops add individual tracks. Search by title, artist, album, genre, or path. Click a track to play. Use its options button for queue and playlist actions, and click the current artwork to open Now Playing. In **Settings** you can change the theme, equalizer, output device, crossfade, playback speed, and other preferences.
 
+Choose **Aurora** under **Settings → Appearance** for a dark forest canvas, mint playback controls, and the copper artwork on Home. Aurora uses its own mint accent. Your custom accent is available when switching back to the other themes.
+
 Folder watchers trigger background reconciliation. At startup, Aether compares saved directory timestamps and reconciles changed roots. **Refresh** picks up offline edits that changed a file in place without updating the folder timestamp. Library tag, lyric and artwork edits are stored in Aether's database. Lyrics can also be read from an embedded text tag or a matching LRC or TXT file. Drag a track title onto a manual playlist in the sidebar to add it. Drag within the album column or use Shift + Up or Down on a focused track to reorder a manual playlist or the queue.
 
 To look up metadata, choose **MusicBrainz** under **Settings → Metadata**, then open a track’s actions and choose **Look up metadata**. Selecting a result lets you save the matching tags and optionally fetch its front cover. Settings are stored in SQLite. [Example preferences](examples/preferences.json) show the stored values.
