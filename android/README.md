@@ -21,7 +21,7 @@ tauri android init --ci
 tauri icon assets/icon.png
 bash scripts/build-ffmpeg.sh android
 node android/prepare.mjs
-tauri android build --target aarch64 --apk --debug --ci
+tauri android build --target aarch64 --apk true --debug --ci
 ```
 
 The preparation step overlays these Kotlin files on the generated project and packages the ARM64 FFmpeg tools for extraction into the native library directory. The generated project in `gen/android` is disposable. Use separate checkouts for Android and desktop builds because the codec build writes to `vendor/runtime`.

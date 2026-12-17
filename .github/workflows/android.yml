@@ -56,7 +56,7 @@ jobs:
           node android/prepare.mjs
       - name: Build debug APK
         if: ${{ !inputs.signed }}
-        run: tauri android build --target aarch64 --apk --debug --ci
+        run: tauri android build --target aarch64 --apk true --debug --ci
       - name: Build signed APK and bundle
         if: ${{ inputs.signed }}
         env:
@@ -71,7 +71,7 @@ jobs:
           umask 077
           printf '%s' "$KEY" | base64 --decode > "$AETHER_KEYSTORE"
           unset KEY
-          tauri android build --target aarch64 --apk --aab --ci
+          tauri android build --target aarch64 --apk true --aab true --ci
       - name: Verify and package Android downloads
         env:
           VARIANT: ${{ inputs.signed && 'release' || 'debug' }}
