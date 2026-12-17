@@ -1,6 +1,6 @@
 # Aether
 
-Aether is an offline-first desktop music player for local collections. Browse an artwork-led library, build playlists, and listen through a native Rust audio engine in a Tauri desktop app. The 0.2.0 source includes synchronized lyrics, a lyrics mini-player, fullscreen listening mode, equalizer, and optional Hi-Res audio output detection.
+Aether is an offline-first desktop music player for local collections. Browse an artwork-led library, build playlists, and listen through a native Rust audio engine in a Tauri desktop app. The 1.0.0 source includes synchronized lyrics, a lyrics mini-player, fullscreen listening mode, equalizer, and optional Hi-Res audio output detection.
 
 ## Features
 

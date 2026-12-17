@@ -8,7 +8,7 @@
 | Bundled FFmpeg 8.1.1 | Seventeen generated container and codec cases produce stereo float PCM, including DSF and DFF. Corrupted FLAC is rejected. The album-art transcode produces a valid JPEG header. |
 | SQLite 3.53.1 | The current schema and artwork foreign key were exercised against a 50,000-track synthetic catalog. A repeated FTS5 prefix search with a count and a 150-row page took 1.02 ms median and 1.36 ms p95 across 40 runs in memory. |
 | Existing Windows 0.1.0 portable package | `--smoke-test` exits successfully after checking bundled FFmpeg, FFprobe and SQLite |
-| Revised 0.2.0 native build | Pending a Rust and Cargo environment with the native build dependencies and registry access |
+| Revised 1.0.0 native build | Pending a Rust and Cargo environment with the native build dependencies and registry access |
 | Desktop playback and visual verification | The Windows WebView smoke launch timed out in the sandbox. Physical playback, the redesigned UI in WebView2, and live online lookup remain unverified. |
 
 The SQLite result measures warm query execution and row retrieval for one moderately selective search. End-to-end search latency also includes the input debounce, database connection, serialization, IPC, artwork loading and rendering. All decoder results exercise the bundled codec tools through the same float PCM command shape as the player. Hardware and packaged UI checks require a native run.
