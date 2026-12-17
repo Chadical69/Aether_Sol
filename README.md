@@ -1,63 +1,80 @@
 # Aether
 
-Aether is an offline-first desktop player for local audio collections. The 0.2.0 source revision includes an artwork-led home screen, a full Now Playing view, SQLite library search, playlists, lyrics, a 10-band equalizer and optional MusicBrainz lookup.
+Aether is an offline-first desktop music player for local collections. Browse an artwork-led library, build playlists, and listen through a native Rust audio engine in a Tauri desktop app. The 0.2.0 source includes synchronized lyrics, a lyrics mini-player, fullscreen listening mode, equalizer, and optional Hi-Res audio output detection.
 
-Rust separates the playback worker and CPAL audio callback from the Tauri 2 desktop shell. Tauri uses the operating system’s web view and renders bundled HTML, CSS and JavaScript. SQLite and FTS5 support indexed local search. The player uses the same bundled FFmpeg decoder path for its supported formats.
+## Features
 
-The 0.2.0 source requires a new native build. The available Windows installer and portable package dated to source commit `46f8bc6` contain version 0.1.0.
+- Index music folders or open individual audio files. Search by title, artist, album, genre, or path.
+- Browse recently played and added tracks, albums, artists, genres, folders, and favorites.
+- Build manual and smart playlists, import and export M3U/M3U8, and reorder tracks by drag and drop or keyboard.
+- Use a persistent playback queue with shuffle, repeat, crossfade, seek, volume, and playback speed controls.
+- Follow synced LRC or enhanced LRC lyrics, seek by line, and read plain, embedded, or sidecar text. Search LRCLIB after confirmation, preview matches, and save a selected lyric locally for offline use.
+- Open a compact lyrics mini-player or an immersive fullscreen player with album art, color sampled from the cover, a music-reactive glow, and auto-hiding playback controls.
+- Import Equalizer APO presets, adjust a ten-band equalizer, and search or download AutoEq headphone profiles.
+- Select output devices and sample rates exposed by the system audio driver. Show a Hi-Res capability label for driver-reported formats of at least 24 bits and 88.2 kHz.
+- Choose Midnight, Aurora, AMOLED, or Light appearance, with custom accents where supported.
+- Use supported system media controls and global keyboard shortcuts.
 
-## Upload and get a build
+Local playback, library search, playlists, and saved preferences work offline. MusicBrainz metadata lookup, Cover Art Archive images, LRCLIB lyrics, and AutoEq downloads use the network when requested.
 
-1. Extract the source archive and put the contents of the `Aether` folder at the root of a GitHub repository. Include the hidden `.github` directory and dotfiles. Set the repository's default branch to `main`.
-2. Open **Actions → Windows, Linux and macOS CI**. A push to `main` starts it automatically. You can also use **Run workflow**.
-3. Open a successful run and scroll to **Artifacts**. Download the artifact for your operating system and extract GitHub's outer archive. If this is the repository's first build, retain the separately uploaded **Cargo-Lock** artifact and check its `Cargo.lock` into the repository for subsequent builds.
-4. On Windows 11, either run the setup executable or extract the portable ZIP and run `Aether.exe` with the adjacent `codec` folder. On Linux, mark the AppImage executable and run it. On Apple Silicon, extract the macOS ZIP and move `Aether.app` to Applications. macOS may ask you to approve an ad-hoc-signed build. A ZIP package for Intel Macs is outside this build matrix.
+## Audio and formats
 
-All compilation, automated testing, and packaging are configured in GitHub Actions. Package availability depends on a successful workflow run. The source archive contains source and artwork.
+The player uses Rust and CPAL for shared-mode PCM audio output, SQLite for the library, and bundled FFmpeg and FFprobe tools for audio decoding. Tested Windows fixtures include MP3, WAV, FLAC, AAC, M4A, ALAC, Vorbis, Opus, WMA, AIFF, WavPack, TTA, MP2, AC-3, DTS, DSF, and DFF. Format coverage depends on the bundled FFmpeg build. MIDI and tracker playback are not supported.
+
+Hi-Res indicates that the operating system's audio driver reports a 24-bit-or-higher format at 88.2 kHz or above. This describes driver capabilities, not independently measured hardware output. Aether uses shared audio, stereo PCM, and rate conversion where needed. Bit-perfect and native DSD output and exclusive device access are outside the current scope.
+
+## Install a build
+
+GitHub Actions builds packages for Windows x64, Ubuntu x64, and Apple Silicon macOS. Open a successful workflow run under **Actions → Windows, Linux and macOS CI** and download the artifact for your operating system. Tagged releases run a separate matrix and publish the verified packages with checksums and the FFmpeg source archive.
+
+- Windows provides an installer and portable ZIP. Keep the portable `codec` folder adjacent to `Aether.exe`.
+- Ubuntu provides an AppImage. Mark it executable before launch.
+- Apple Silicon macOS provides an application ZIP. Move the extracted app to Applications. macOS may ask you to approve an ad-hoc-signed build.
+
+Windows builds are unsigned when certificate secrets are not configured. On an initial CI build without a `Cargo.lock`, download the lockfile artifact and commit it before later locked builds.
 
 ## Build locally
 
-Install Rust 1.95, Node.js, the native prerequisites for Tauri on your OS, and FFmpeg 8.1.1. On Windows, use the x64 MSVC Rust toolchain and install Visual Studio Build Tools with **Desktop development with C++** and the WebView2 Runtime. The [dependency notes](docs/dependencies.md) and [reusable CI workflow](.github/workflows/platform.yml) list prerequisites and bundle targets.
+Install Rust 1.95, Node.js, your operating system's Tauri prerequisites, and FFmpeg 8.1.1. Windows development requires the x64 MSVC toolchain, Visual Studio Build Tools with **Desktop development with C++**, and WebView2. See the [dependency notes](docs/dependencies.md) and [reusable CI workflow](.github/workflows/platform.yml).
 
-Stage `ffmpeg` and `ffprobe` (with the `.exe` suffix on Windows) in `vendor/runtime/`, along with their notices. `scripts/build-ffmpeg.sh` builds the pinned tools under Bash, including MSYS2 MinGW on Windows. You can also stage the tools from the existing Windows portable package for a Windows development build. Keep the executable names unchanged.
+Place `ffmpeg` and `ffprobe` in `vendor/runtime/` with their notices. `scripts/build-ffmpeg.sh` builds the pinned tools under Bash. Windows developers can use the runtime from a portable package instead.
 
-In PowerShell, run the Windows validation and build from the source root.
+Example Windows commands from the project root:
 
 ```powershell
 $env:AETHER_CODEC_DIR = (Resolve-Path vendor/runtime).Path
-cargo generate-lockfile
+cargo generate-lockfile # Only when a fresh checkout has no Cargo.lock
 cargo test --locked --release
 node --test tests/queue.test.mjs tests/visualizer.test.mjs tests/lyrics-eq.test.mjs
 npx --yes --package '@tauri-apps/cli@2.9.6' tauri build --target x86_64-pc-windows-msvc --bundles nsis -- --locked
 ```
 
-Use `cargo generate-lockfile` on a fresh checkout that lacks a lockfile. The NSIS installer is under `target/x86_64-pc-windows-msvc/release/bundle/nsis/`. The Windows packaging script creates the portable ZIP and tests both layouts on CI. Linux and macOS can use the corresponding build targets in the reusable workflow.
+The installer is under `target/x86_64-pc-windows-msvc/release/bundle/nsis/`. The Windows packaging script creates and smoke-tests a portable ZIP. Use the platform build targets in CI for Linux and macOS.
 
-## Play music
+## First use
 
-Select **Add music** to index one or more folders recursively. **Open files** and file drops add individual tracks. Search by title, artist, album, genre, or path. Click a track to play. Use its options button for queue and playlist actions, and click the current artwork to open Now Playing. In **Settings** you can change the theme, equalizer, output device, crossfade, playback speed, and other preferences.
+Select **Add music** to index folders, or open and drop individual files. Search the library and use track actions to queue songs or add them to playlists. Set themes, audio output, and playback preferences in **Settings**.
 
-Choose **Aurora** under **Settings → Appearance** for a dark forest canvas, mint playback controls, and the copper artwork on Home. Aurora uses its own mint accent. Your custom accent is available when switching back to the other themes.
+Open **Now Playing → Lyrics → Download lyrics** when a track has no lyrics. Aether asks before searching LRCLIB with the title and artist. Preview the matches and save a selection to its local database. This leaves the audio file unchanged.
 
-Folder watchers trigger background reconciliation. At startup, Aether compares saved directory timestamps and reconciles changed roots. **Refresh** picks up offline edits that changed a file in place without updating the folder timestamp. Library tag, lyric and artwork edits are stored in Aether's database. Lyrics can also be read from an embedded text tag or a matching LRC or TXT file. Drag a track title onto a manual playlist in the sidebar to add it. Drag within the album column or use Shift + Up or Down on a focused track to reorder a manual playlist or the queue.
+In **Settings → Audio output**, connect the DAC and select **Refresh devices** to see rates and formats exposed by its driver. Choose a listed sample rate. Aether reports the active output stream during playback.
 
-To look up metadata, choose **MusicBrainz** under **Settings → Metadata**, then open a track’s actions and choose **Look up metadata**. Selecting a result lets you save the matching tags and optionally fetch its front cover. Settings are stored in SQLite. [Example preferences](examples/preferences.json) show the stored values.
+## GitHub repository About
 
-In **Now Playing → Lyrics**, Aether scrolls to the current line and sweeps a highlight across the text. Enhanced LRC uses the file’s word timestamps. Standard LRC estimates the sweep between line cues. Click a line to seek, or scroll ahead and select **Follow playback** to return. Plain lyrics remain readable and editable without timestamps.
+Suggested description
 
-When lyrics are missing, choose **Download lyrics** and confirm the LRCLIB search. Only the title and artist are sent. Preview a synced or plain version and select **Save to library**. Aether stores the selection in SQLite for offline playback and leaves the audio file unchanged.
+> Offline-first desktop music player for local libraries, with synchronized lyrics, playlists, equalizer, and immersive fullscreen playback.
 
-The mini-player follows timed lyrics. In fullscreen (F11), the glow uses a color sampled from the cover and responds to playback energy. Missing or grayscale artwork uses the theme accent. Reduced motion keeps the glow steady.
+Suggested website: leave blank until a project homepage is published.
 
-Under **Settings > Audio output**, choose **Refresh devices** after connecting a DAC. Hi-Res indicates a driver-reported stream format of at least 24 bits at 88.2 kHz or above with the default channel count. Shared audio mixers and floating-point formats can differ from physical DAC resolution. The requested rate is optional and the active stream is shown during playback.
+Suggested topics: `music-player` `desktop-audio` `tauri` `rust` `offline-first` `lyrics` `equalizer`
 
-In **Settings → Equalizer**, choose **Import EQ file** for an AutoEq or Equalizer APO text preset, or **Browse AutoEq** to search headphone profiles and download one. Peak and shelf filters keep their supplied frequency, gain and Q. GraphicEQ curves are approximated using the ten graphic bands. Both flows apply and save the preset for offline reuse. [AutoEq project and headphone measurements](https://github.com/jaakkopasanen/AutoEq)
+## Documentation
 
-## Project documentation
-
-- [Architecture and current scope](docs/architecture.md)
-- [Dependencies, codec coverage, and FFmpeg attribution](docs/dependencies.md)
-- [Versioning, releases, and optional signing](docs/releases.md)
+- [Architecture and scope](docs/architecture.md)
+- [Dependencies and codec coverage](docs/dependencies.md)
+- [CI and releases](docs/releases.md)
 - [Validation and performance](docs/performance.md)
-- [License](LICENSE)
+- [MIT License](LICENSE)
 
+The packaged FFmpeg tools are licensed under LGPL 2.1 or later. Release archives include license information and the corresponding FFmpeg source archive. See the [dependency notes](docs/dependencies.md).

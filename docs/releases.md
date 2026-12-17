@@ -1,8 +1,28 @@
 # CI and releases
 
-Normal builds run on pulls requests, pushes to `main`, and manual workflow dispatch. Each matrix job installs its dependencies, checks Rust and JavaScript, runs generated-codec and library fixtures, compiles in release mode, and exercises the packaged layout. The Linux job also launches the packaged WebView under a virtual display and waits for the frontend to initialize. Tests use mock output samples and require no physical audio device.
+Normal builds run on pull requests, pushes to `main`, and manual workflow dispatch. Each matrix job installs its dependencies, checks Rust and JavaScript, runs generated-codec and library fixtures, compiles in release mode, and exercises the packaged layout. The Linux job also launches the packaged WebView under a virtual display and waits for the frontend to initialize. Tests use mock output samples and require no physical audio device.
 
-The release matrix targets Windows x64 with NSIS and a portable ZIP, Ubuntu x64 with an AppImage, and Apple Silicon with an application ZIP. The build workflow resolves an initial Cargo lock when the source does not contain one, then uploads it as a separate artifact. Commit that file after the first successful CI run. Later jobs use it with Cargo's locked mode.
+The release matrix targets Windows x64 with NSIS and a portable ZIP, Ubuntu x64 with an AppImage, and Apple Silicon with an application ZIP. The build workflow resolves an initial Cargo lock when the source does not contain one, then uploads it as a separate artifact. Commit that file after the first successful CI run. Later jobs use it with Cargo's locked mode. There is no checked-in `Cargo.lock` yet, so a successful CI run must supply and verify it before release packaging can build in locked mode.
+
+## 0.2.0 release notes
+
+Release notes for the current source version. The release workflow has not yet published a tagged build.
+
+### Highlights
+
+- A refreshed Aether interface with album artwork, clearer catalogue and Now Playing layouts, responsive controls, animated toggles, and smoother transitions.
+- Synchronized LRC and enhanced LRC lyrics with word highlighting and eased scrolling. Search LRCLIB after confirmation, preview matches, and save lyrics to the local library.
+- A compact lyrics mini-player and a fullscreen listening view with album artwork, a color sampled from its cover, a music-reactive glow, and controls that hide while idle.
+- Driver-reported audio device formats and sample rates, with a Hi-Res capability label and a refresh action for newly connected DACs.
+- Four appearance themes, configurable accent colors where supported, playlists, a persistent queue, playback effects, and AutoEq profiles.
+
+### Audio capability note
+
+Hi-Res describes the format capabilities reported by the operating system driver. It does not verify the physical DAC signal path. Aether currently uses shared-mode stereo PCM output and does not provide bit-perfect, exclusive-device, or native DSD playback.
+
+### Downloads
+
+No release packages are available yet. Pushing a `v0.2.0` tag runs the release build and validation workflow. The workflow verifies Windows x64 installer and portable ZIP packages, an Ubuntu x64 AppImage, an Apple Silicon macOS ZIP, FFmpeg source, and SHA-256 checksums before publication. Windows packages are unsigned unless certificate secrets are configured. macOS may use ad-hoc signing when Developer ID credentials are unavailable.
 
 ## Publish
 

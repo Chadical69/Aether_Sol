@@ -13,5 +13,5 @@ The `playlist` module implements ordered manual playlists, query-backed smart pl
 - Output uses shared WASAPI on Windows, ALSA on Linux, and Core Audio on macOS. Linux can use the system's ALSA compatibility routes where configured. Direct PipeWire and PulseAudio clients, DirectSound, ASIO, and exclusive-device negotiation are pending. Audio is rendered as stereo PCM with resampling to the selected device format. Native DSD and bit-perfect output are pending.
 - MIDI synthesis, tracker playback and tag write-back into media files are pending. The scanner and player can identify bundled FFmpeg formats, with coverage described in the dependency notes.
 - A track-change alert is displayed inside Aether. Windows media keys are integrated through system transport controls. Dedicated Windows taskbar thumbnail buttons are pending.
-- Native-device playback quality, physical latency, battery usage, and packaging on clean end-user machines require validation beyond hosted-runner smoke checks. The revised 0.2.0 source still requires its first native build and WebView check.
+- Native-device playback quality, physical latency, battery usage, and packaging on clean end-user machines require validation beyond hosted-runner smoke checks. The latest source changes need a successful native build and WebView check before release.
 
