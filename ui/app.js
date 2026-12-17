@@ -6,7 +6,14 @@ import { bands, parseAutoEqIndex, parseEqualizer } from './equalizer.js';
 
 const $ = (selector, node = document) => node.querySelector(selector);
 const $$ = (selector, node = document) => [...node.querySelectorAll(selector)];
-const invoke = (command, data = {}) => window.__TAURI__.core.invoke(command, data);
+const android = /Android/i.test(navigator.userAgent);
+async function invoke(command, data = {}) {
+  if (android && command === 'file_dialog' && ['audio','folders'].includes(data.kind)) {
+    const ok = await dialog('Import music','<p>Aether copies music and related files to private storage for offline playback. Use Refresh in Settings to import folder updates.</p>','Choose');
+    if (!ok) return [];
+  }
+  return window.__TAURI__.core.invoke(command, data);
+}
 const listen = (event, callback) => window.__TAURI__.event.listen(event, callback);
 const esc = input => String(input ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
 const time = seconds => {
@@ -415,7 +422,7 @@ function settingsPage() {
   const appearance = setting('Appearance',field('Theme',prefSelect('theme',[['midnight','Midnight'],['aurora','Aurora'],['amoled','AMOLED black'],['light','Light']],prefs.theme)) +
     field('Accent',`<input type="color" data-pref="accent" value="${esc(themeAccent())}" title="Aurora uses its mint theme accent"${prefs.theme === 'aurora' ? ' disabled' : ''}>`) +
     field('Visualizer',prefSelect('visual',[['off','Off'],['bars','Frequency bars'],['spectrum','Spectrum'],['wave','Waveform'],['circle','Circular spectrum'],['minimal','Minimal waveform']],prefs.visual)) +
-    field('Always on top',togglePref('top',prefs.top)));
+    (android ? '' : field('Always on top',togglePref('top',prefs.top))));
   const audio = setting('Audio output','<div id="devices">' + outputControls() + '</div>' +
     button('Refresh devices','refresh-devices') +
     '<div id="output-detail" class="muted"></div>', 'audio');
@@ -434,7 +441,7 @@ function settingsPage() {
   const advanced = setting('Notifications and advanced',field('Track change alerts',togglePref('notifications',prefs.notifications)) +
     '<div class="toolbar">' + button('Sleep timer','sleep','history') + button(mini ? 'Exit mini-player' : 'Mini-player','mini','mini') + '</div>' +
     `<p class="muted">Aether ${esc(version)} · Uses FFmpeg under LGPL 2.1 or later.</p>`);
-  return head('Settings','') + '<div class="settings-grid">' + appearance + audio + equalizer + effects + folders + metadata + keyboard + advanced + '</div>';
+  return head('Settings','') + '<div class="settings-grid">' + appearance + audio + equalizer + effects + folders + metadata + (android ? '' : keyboard) + advanced + '</div>';
 }
 
 let immersive = false, switching = false, idleTimer, savedScroll;
@@ -1259,6 +1266,35 @@ page.addEventListener('keydown',event => {
 });
 
 async function start() {
+  if (android) {
+    document.documentElement.classList.add('android');
+    const menu = document.createElement('button');
+    menu.className = 'icon menu';
+    menu.innerHTML = icon('menu');
+    menu.setAttribute('aria-label','Library navigation');
+    $('.topbar').prepend(menu);
+    const drawer = $('.sidebar');
+    function showDrawer(open) {
+      drawer.hidden = !open;
+      menu.setAttribute('aria-expanded',String(open));
+      if (open) $('.brand').focus();
+    }
+    showDrawer(false);
+    menu.onclick = () => showDrawer(drawer.hidden);
+    document.addEventListener('click',event => {
+      if (!drawer.hidden && !menu.contains(event.target) &&
+          (!drawer.contains(event.target) || event.target.closest('button'))) showDrawer(false);
+    });
+    window.aetherBack = () => {
+      if ($('#dialog').open) $('#dialog').close('cancel');
+      else if (!drawer.hidden) showDrawer(false);
+      else if (immersive) run(toggleFullscreen);
+      else if (mini) run(actions.mini);
+      else if (navIndex) run(() => stepNav(-1));
+      else return false;
+      return true;
+    };
+  }
   fillIcons(document);
   if (/Mac/.test(navigator.platform)) $('#search-key').textContent = '⌘ K';
   const initial = await invoke('init');
@@ -1280,7 +1316,7 @@ async function start() {
   });
   await listen('files-arrived',() => run(async () => importFiles(await invoke('pending_files'),true)));
   await listen('transport-shortcut',({payload}) => { if (actions[payload]) run(actions[payload]); });
-  await listen('media-action',({payload:[name,value]}) => run(async () => {
+  const mediaAction = (name,value) => run(async () => {
     switch (name) {
       case 'play': if (!playing) await toggle(); break;
       case 'pause': if (playing) await toggle(); break;
@@ -1292,8 +1328,10 @@ async function start() {
       case 'volume': await loudness(value); await savePrefs(); break;
       case 'stop': running = false; playing = false; position = 0; ++transportRevision; await invoke('stop'); updateTransport(); scheduleSave(); break;
     }
-  }));
-  if ('mediaSession' in navigator) for (const [name,fn] of [['play',()=>!playing && toggle()],['pause',()=>playing && toggle()],['nexttrack',next],['previoustrack',previous]]) {
+  });
+  await listen('media-action',({payload}) => mediaAction(...payload));
+  if (android) window.aetherMedia = mediaAction;
+  if (!android && 'mediaSession' in navigator) for (const [name,fn] of [['play',()=>!playing && toggle()],['pause',()=>playing && toggle()],['nexttrack',next],['previoustrack',previous]]) {
     try { navigator.mediaSession.setActionHandler(name,() => run(fn)); } catch { /* Optional WebView capability. */ }
   }
   if (initial.files.length) await importFiles(initial.files,true);

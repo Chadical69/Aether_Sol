@@ -80,6 +80,30 @@ pub fn paths<'a>(text: &'a str, parent: &'a Path) -> impl Iterator<Item=PathBuf>
         .map(|line| parent.join(line))
 }
 
+// A picked Android playlist has no filesystem access to its original siblings.
+pub fn indexed_paths(conn: &Connection, text: &str) -> Result<Vec<i64>> {
+    use std::collections::HashMap;
+    let mut index = HashMap::new();
+    let mut stmt = conn.prepare("SELECT id,path FROM tracks")?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let path: String = row.get(1)?;
+        let id: i64 = row.get(0)?;
+        for (start,_) in path.match_indices('/') {
+            index.entry(path[start+1..].to_owned()).and_modify(|v| *v = None).or_insert(Some(id));
+        }
+    }
+    Ok(paths(text,Path::new("")).filter_map(|p| {
+        let key = p.to_string_lossy().replace('\\',"/");
+        if key.len() > 4096 { return None; }
+        let mut part = key.trim_start_matches('/');
+        loop {
+            if let Some(id) = index.get(part) { return *id; }
+            part = part.split_once('/')?.1;
+        }
+    }).collect())
+}
+
 pub fn export(conn: &Connection, id: i64, dest: &Path) -> Result<()> {
     use std::io::Write;
     let mut out = std::io::BufWriter::new(std::fs::File::create(dest)?);

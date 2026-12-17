@@ -1,6 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(not(target_os = "android"))]
 mod media;
+#[cfg(target_os = "android")]
+#[path = "android.rs"]
+mod media;
+#[cfg(target_os = "android")]
+use media::*;
 
 use aether::{audio::{self, Engine}, database::{self, Group, Search, Tags}, decoder::{executable, Decoder, Track}, dsp::Effects, library, lyrics, metadata, playlist};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -8,7 +14,9 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use serde_json::Value;
 use std::{path::{Path, PathBuf}, sync::{mpsc::Sender, Mutex}};
-use tauri::{DragDropEvent, Emitter, Manager, State, WebviewEvent};
+use tauri::{Emitter, Manager, State};
+#[cfg(not(target_os = "android"))]
+use tauri::{DragDropEvent, WebviewEvent};
 
 struct App {
     db: Mutex<Connection>,
@@ -167,6 +175,7 @@ async fn set_artwork(app: State<'_, App>, id: i64, path: Option<String>) -> Cmd<
     }).await
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn file_dialog(kind: String) -> Cmd<Vec<String>> {
     blocking(move || {
@@ -208,7 +217,16 @@ fn remove_root(app: State<App>, path: String) -> Cmd<Vec<String>> {
 }
 
 #[tauri::command]
-fn refresh(app: State<App>) -> Cmd<()> { app.scan.send(library::Request::Refresh(None)).map_err(error) }
+async fn refresh(handle: tauri::AppHandle, app: State<'_, App>) -> Cmd<()> {
+    #[cfg(target_os = "android")]
+    {
+        let roots = library::roots(&*app.db.lock().map_err(error)?).map_err(error)?;
+        media::sync_folders(handle, roots).await?;
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = handle;
+    app.scan.send(library::Request::Refresh(None)).map_err(error)
+}
 
 #[derive(Serialize)]
 struct Imported { ids: Vec<i64>, failures: Vec<String> }
@@ -343,15 +361,22 @@ fn playlist_action(app: State<App>, action: String, id: Option<i64>, name: Optio
 
 #[tauri::command]
 async fn import_playlist(app: State<'_, App>, path: String) -> Cmd<i64> {
-    let db = app.db_path.clone(); let decoder = app.decoder.clone();
+    let db = app.db_path.clone();
+    #[cfg(not(target_os = "android"))]
+    let decoder = app.decoder.clone();
     blocking(move || {
         let mut conn = database::connect(&db).map_err(error)?;
         let path = Path::new(&path);
         if path.metadata().map_err(error)?.len() > 8_000_000 { return Err("Playlist exceeds 8 MB".into()); }
         let bytes = std::fs::read(path).map_err(error)?;
         let text = String::from_utf8_lossy(&bytes);
+        #[cfg(not(target_os = "android"))]
         let dir = path.parent().unwrap_or(Path::new("."));
+        #[cfg(not(target_os = "android"))]
         let mut ids = Vec::new();
+        #[cfg(target_os = "android")]
+        let ids = playlist::indexed_paths(&conn,&text).map_err(error)?;
+        #[cfg(not(target_os = "android"))]
         for entry in playlist::paths(&text,dir) {
             if let Ok(id) = library::import(&conn,&decoder,&entry,"") { ids.push(id); }
         }
@@ -365,14 +390,22 @@ async fn import_playlist(app: State<'_, App>, path: String) -> Cmd<i64> {
 }
 
 #[tauri::command]
-async fn export_playlist(app: State<'_, App>, id: i64) -> Cmd<bool> {
+async fn export_playlist(handle: tauri::AppHandle, app: State<'_, App>, id: i64) -> Cmd<bool> {
+    #[cfg(not(target_os = "android"))]
+    let _ = handle;
     let db = app.db_path.clone();
     blocking(move || {
         let conn = database::connect(&db).map_err(error)?;
         let name: String = conn.query_row("SELECT name FROM playlists WHERE id=?",[id],|r| r.get(0)).map_err(error)?;
         let name: String = name.chars().map(|c| if "/\\:*?\"<>|".contains(c) || c.is_control() { '_' } else { c }).collect();
+        #[cfg(not(target_os = "android"))]
         let Some(path) = rfd::FileDialog::new().add_filter("M3U playlist",&["m3u8","m3u"]).set_file_name(format!("{name}.m3u8")).save_file() else { return Ok(false); };
+        #[cfg(target_os = "android")]
+        let path = handle.path().app_cache_dir().map_err(error)?.join(format!("playlist-{id}.m3u8"));
         playlist::export(&conn,id,&path).map_err(error)?;
+        #[cfg(target_os = "android")]
+        return media::save(&handle, path, name);
+        #[cfg(not(target_os = "android"))]
         Ok(true)
     }).await
 }
@@ -406,11 +439,13 @@ fn playback(app: State<App>, visualize: bool) -> audio::Status { app.engine.stat
 #[tauri::command]
 async fn devices() -> Cmd<Vec<audio::OutputChoice>> { blocking(|| Ok(audio::devices())).await }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn fullscreen(window: tauri::WebviewWindow, enabled: bool) -> Cmd<()> {
     window.set_fullscreen(enabled).map_err(error)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn window_mode(window: tauri::WebviewWindow, mini: bool, top: bool) -> Cmd<()> {
     let min = if mini {(430.0,234.0)} else {(790.0,620.0)};
@@ -421,6 +456,7 @@ fn window_mode(window: tauri::WebviewWindow, mini: bool, top: bool) -> Cmd<()> {
     window.set_always_on_top(top).map_err(error)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn top(window: tauri::WebviewWindow, value: bool) -> Cmd<()> { window.set_always_on_top(value).map_err(error) }
 
@@ -440,14 +476,19 @@ fn smoke() -> Cmd<()> {
     Ok(())
 }
 
-fn main() {
+pub fn main() {
     if std::env::args_os().any(|arg| arg == "--smoke-test") {
         if let Err(e) = smoke() { eprintln!("{e}"); std::process::exit(1); }
         return;
     }
+    #[cfg(not(target_os = "android"))]
     use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
-    let builder = tauri::Builder::default()
-        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+    let builder = tauri::Builder::default();
+    #[cfg(not(target_os = "android"))]
+    let builder = builder.plugin(tauri_plugin_global_shortcut::Builder::new().build());
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(media::plugin());
+    let builder = builder
         .setup(|app| {
             let data = match std::env::var_os("AETHER_UI_SMOKE_DIR") {
                 Some(dir) => PathBuf::from(dir),
@@ -458,7 +499,10 @@ fn main() {
             let log = data.join("aether.log");
             diagnostic(&log,concat!("Aether ",env!("CARGO_PKG_VERSION")," starting"));
             let conn = database::open(&db_path).map_err(|e| std::io::Error::other(e.to_string()))?;
+            #[cfg(not(target_os = "android"))]
             let decoder = Decoder::at(&codec_dir(&app.path().resource_dir()?));
+            #[cfg(target_os = "android")]
+            let decoder = Decoder::at(&PathBuf::from(std::env::var_os("AETHER_NATIVE_DIR").ok_or("Missing Android native library directory")?));
             let handle = app.handle().clone();
             let scan = library::start(db_path.clone(),decoder.clone(),move |update| {
                 diagnostic(&log,&update);
@@ -467,20 +511,23 @@ fn main() {
             let files = std::env::args_os().skip(1).map(PathBuf::from).filter(|p| p.is_file()).filter_map(|p| p.into_os_string().into_string().ok()).collect();
             let engine = Engine::new(decoder.clone());
             app.manage(App { db:Mutex::new(conn),db_path,decoder,scan,engine,files:Mutex::new(files) });
+            #[cfg(not(target_os = "android"))]
             if std::env::var_os("AETHER_UI_SMOKE_DIR").is_none() { media::install(app.handle()); }
+            #[cfg(not(target_os = "android"))]
             for (keys, action) in [("CommandOrControl+Shift+Space","toggle"),("CommandOrControl+Shift+Right","next"),("CommandOrControl+Shift+Left","previous")] {
                 let _ = app.global_shortcut().on_shortcut(keys,move |app,_,event| {
                     if event.state == ShortcutState::Pressed { let _ = app.emit("transport-shortcut",action); }
                 });
             }
             Ok(())
-        })
-        .on_webview_event(|window,event| {
+        });
+    #[cfg(not(target_os = "android"))]
+    let builder = builder.on_webview_event(|window,event| {
             if let WebviewEvent::DragDrop(DragDropEvent::Drop { paths, .. }) = event {
                 stage_files(window.app_handle(),paths.iter().cloned());
             }
-        })
-        .invoke_handler(tauri::generate_handler![init,pending_files,frontend_ready,settings,browse,groups,track_ids,playlist_order,get_track,art,set_artwork,file_dialog,add_root,remove_root,refresh,import_files,
+        });
+    let builder = builder.invoke_handler(tauri::generate_handler![init,pending_files,frontend_ready,settings,browse,groups,track_ids,playlist_order,get_track,art,set_artwork,file_dialog,add_root,remove_root,refresh,import_files,
             favorite,record,update_tags,find_metadata,apply_metadata,autoeq_file,find_lyrics,get_lyrics,save_lyrics,playlists,playlist_action,import_playlist,export_playlist,play,successor,pause,stop,volume,effects,
             playback,devices,window_mode,fullscreen,top,media::media_state]);
     builder.build(tauri::generate_context!()).expect("Failed to initialize Aether").run(|_app,_event| {

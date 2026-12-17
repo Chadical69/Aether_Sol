@@ -30,6 +30,9 @@ pub struct Decoder {
 }
 
 pub fn executable(name: &str) -> String {
+    #[cfg(target_os = "android")]
+    return format!("lib{name}.so");
+    #[cfg(not(target_os = "android"))]
     format!("{name}{}", std::env::consts::EXE_SUFFIX)
 }
 

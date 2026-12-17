@@ -21,17 +21,26 @@ cd "ffmpeg-$version"
 flags=(--disable-autodetect --disable-doc --disable-debug --disable-ffplay --disable-network --disable-avdevice --enable-static --disable-shared)
 suffix=
 jobs=4
+if [[ "$*" == android ]]; then
+  bin="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+  flags+=(--enable-cross-compile --target-os=android --arch=aarch64 --enable-pic --disable-symver
+    --cc="$bin/aarch64-linux-android30-clang" --cxx="$bin/aarch64-linux-android30-clang++"
+    --ar="$bin/llvm-ar" --ranlib="$bin/llvm-ranlib" --strip="$bin/llvm-strip" --nm="$bin/llvm-nm"
+    --extra-ldflags="-pie -Wl,-z,max-page-size=16384")
+  jobs="$(nproc)"
+else
 case "$(uname -s)" in
   MSYS*|MINGW*|UCRT*) suffix=.exe; flags+=(--target-os=mingw32 --extra-ldflags=-static); jobs="$(nproc)" ;;
   Darwin) jobs="$(sysctl -n hw.logicalcpu)" ;;
   Linux) jobs="$(nproc)" ;;
 esac
+fi
 printf './configure %s\n' "${flags[*]}" | tee "$runtime/FFmpeg-build.txt"
 ./configure "${flags[@]}"
 make -j "$jobs" "ffmpeg$suffix" "ffprobe$suffix"
 for name in ffmpeg ffprobe; do
   install -m 755 "$name$suffix" "$runtime/$name$suffix"
-  "$runtime/$name$suffix" -version
+  if [[ "$*" != android ]]; then "$runtime/$name$suffix" -version; fi
 done
 cp COPYING.LGPLv2.1 "$runtime/FFmpeg-COPYING.LGPLv2.1"
 cp LICENSE.md "$runtime/FFmpeg-LICENSE.md"

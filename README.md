@@ -23,6 +23,10 @@ The player uses Rust and CPAL for shared-mode PCM audio output, SQLite for the l
 
 Hi-Res indicates that the operating system's audio driver reports a 24-bit-or-higher format at 88.2 kHz or above. This describes driver capabilities, not independently measured hardware output. Aether uses shared audio, stereo PCM, and rate conversion where needed. Bit-perfect and native DSD output and exclusive device access are outside the current scope.
 
+## Android preview
+
+The [Android port](android/README.md) shares the desktop library, interface, and playback engine. It targets ARM64 phones running Android 11 or newer. Device validation is pending.
+
 ## Install a build
 
 GitHub Actions builds packages for Windows x64, Ubuntu x64, and Apple Silicon macOS. Open a successful workflow run under **Actions → Windows, Linux and macOS CI** and download the artifact for your operating system. Tagged releases run a separate matrix and publish the verified packages with checksums and the FFmpeg source archive.

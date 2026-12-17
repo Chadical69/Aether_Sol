@@ -1,0 +1,68 @@
+.android { --gutter: 16px; }
+.android .sidebar[hidden],.android .history,.android #search-key,.android .topbar .solid span,
+.android .mini .menu,.android .player-tools [data-view],.android .player-tools [data-action=audio-settings] { display: none; }
+.android body:not(.mini,.immersive) .shell { grid-template-columns: 100%; grid-template-rows: minmax(0,1fr) 144px; }
+.android .sidebar { position: fixed; inset: 0 auto 0 0; width: min(82vw,320px); z-index: 10; box-shadow: 0 0 0 100vw #0007; }
+.android .nav { min-height: 44px; font-size: 15px; }
+.android .topbar,.android .top-actions { gap: 0; }
+.android .topbar { padding-inline: 4px; }
+.android .search { flex: 1; min-width: 0; margin-inline: 4px; }
+.android .topbar .solid { padding: 8px; }
+.android .topbar .icon,.android .topbar .solid { width: 40px; height: 44px; }
+.android body:not(.mini,.immersive) .player {
+  grid-template-columns: minmax(0,1fr) minmax(88px,30%); grid-template-rows: 56px 76px;
+  gap: 0 8px; padding: 4px 16px;
+}
+.android body:not(.mini,.immersive) .transport { grid-column: 1/-1; grid-row: 2; }
+.android .buttons .icon { width: 44px; height: 44px; }
+.android .player-track { gap: 4px; }
+.android .player-tools { min-width: 0; }
+.android .player-tools input { flex: 1; }
+.android #toast { left: 50%; bottom: 152px; width: max-content; max-width: 90vw; }
+.android .mini .lyrics[data-timed] { --lyrics-height: calc(100dvh - 129px); }
+.android .toolbar { flex-wrap: wrap; }
+.android .setting,.android .dialog-field,.android .page-head,.android .page-head > div { min-width: 0; }
+.android .settings-grid { grid-template-columns: minmax(0,1fr); }
+.android .track-row .album { touch-action: pan-y; }
+.android [data-draggable] .album { touch-action: none; }
+.android .card-action { opacity: 1; }
+@media (max-width: 680px) {
+  .android .page-head { align-items: start; flex-direction: column; }
+  .android .page-head .toolbar { justify-content: start; }
+  .android .cards { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px 4px; }
+  .android .library-links,.android .now { grid-template-columns: minmax(0,1fr); }
+  .android .now-cover { width: min(56vw,24vh); justify-self: center; }
+  .android .now { gap: 12px; padding-block: 0; }
+  .android .now h1 { font-size: 28px; }
+  .android .now .artist { margin-bottom: 8px; }
+  .android .segment { margin-top: 12px; }
+  .android .now .lyrics[data-timed] { --lyrics-height: 22vh; }
+  .android .track-row { grid-template-columns: 36px minmax(0,1fr) 40px 36px 36px; gap: 4px; padding-inline: 0; }
+  .android .track-row .art { width: 36px; height: 36px; }
+  .android .track-row .icon { width: 36px; height: 44px; }
+  .android .track-row:not([data-draggable]) > :nth-child(3) { display: none; }
+  .android [data-draggable] .album { grid-row: 2; grid-column: 2/-1; min-height: 28px; }
+  .android [data-draggable] .album::before { content: '≡  '; }
+  .android .segment { gap: 12px; }
+  .android .hero { padding: 20px; }
+  .android .listening { grid-template-columns: 100%; grid-template-rows: auto minmax(0,1fr); gap: 16px; padding: 7vh 6vw 18vh; }
+  .android .sleeve { text-align: center; }
+  .android .sleeve .art { width: min(54vw,26vh); margin: auto; }
+  .android .sleeve h1 { margin-top: 12px; }
+  .android .listening .lyrics { --lyrics-height: 34vh; font-size: 22px; }
+  .android .immersive .player { width: 90vw; }
+  .android .listening .toolbar { bottom: 14vh; right: 6vw; }
+  .android .listening > .icon { top: 8px; right: 8px; }
+}
+@media (max-height: 480px) {
+  .android body:not(.mini,.immersive) .shell { grid-template-rows: minmax(0,1fr) 80px; }
+  .android body:not(.mini,.immersive) .player { grid-template-columns: 1fr 1.5fr .7fr; grid-template-rows: 72px; }
+  .android body:not(.mini,.immersive) .transport { grid-column: 2; grid-row: 1; }
+  .android .buttons { gap: 0; }
+  .android .buttons .icon { width: 32px; }
+  .android .mini .topbar,.android .mini .player { display: none; }
+  .android .mini .workspace,.android .mini .shell { grid-template-rows: 100%; }
+  .android .mini .lyrics[data-timed] { --lyrics-height: 100dvh; }
+  .android .listening .lyrics { --lyrics-height: 54vh; }
+  .android .listening { padding-bottom: 16vh; }
+}

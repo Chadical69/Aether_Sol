@@ -1,0 +1,10 @@
+{
+  "bundle": {
+    "android": { "minSdkVersion": 30 },
+    "fileAssociations": null,
+    "resources": null
+  },
+  "app": {
+    "windows": [{ "label": "main", "title": "Aether", "backgroundColor": "#151417" }]
+  }
+}

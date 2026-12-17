@@ -1,6 +1,16 @@
 use aether::{audio, database, decoder::{command, Decoder}, dsp::{Effects, EqFilter, FilterKind, Processor}, library, lyrics, playlist};
 use std::{io::Read, path::Path};
 
+#[test]
+fn android_playlist_matches_unique_paths_in_order() {
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE tracks (id INTEGER, path TEXT);
+        INSERT INTO tracks VALUES (1,'/imports/a/Album/song.flac'),
+        (2,'/imports/b/Other/song.flac'),(3,'/imports/b/unique.mp3');").unwrap();
+    let list = "#EXTM3U\nsong.flac\nOther/song.flac\nunique.mp3\nAlbum/song.flac\nunique.mp3";
+    assert_eq!(playlist::indexed_paths(&db,list).unwrap(),vec![2,3,1,3]);
+}
+
 fn tools() -> Decoder {
     let dir = std::env::var_os("AETHER_CODEC_DIR").expect("GitHub Actions stages the codec tools before testing");
     let decoder = Decoder::at(Path::new(&dir));

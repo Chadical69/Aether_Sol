@@ -1,0 +1,83 @@
+name: Android candidate
+on:
+  push:
+    branches: [release/android]
+  workflow_dispatch:
+    inputs:
+      signed:
+        description: Sign with the Android upload key
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    env:
+      NDK_VERSION: 28.2.13676358
+      CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS: -C link-arg=-Wl,-z,max-page-size=16384
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: android-actions/setup-android@v3
+      - name: Install toolchains
+        run: |
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;$NDK_VERSION" "cmake;3.22.1"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+          rustup toolchain install 1.95.0 --profile minimal
+          rustup default 1.95.0
+          rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android
+          npm install --global @tauri-apps/cli@2.9.6
+      - name: Prepare ARM64 app
+        run: |
+          node scripts/check-version.mjs
+          node --test tests/*.test.mjs
+          tauri android init --ci
+          tauri icon assets/icon.png
+          bash scripts/build-ffmpeg.sh android
+          node android/prepare.mjs
+      - name: Build debug APK
+        if: ${{ !inputs.signed }}
+        run: tauri android build --target aarch64 --apk --debug --ci
+      - name: Build signed APK and bundle
+        if: ${{ inputs.signed }}
+        env:
+          KEY: ${{ secrets.AETHER_KEYSTORE_BASE64 }}
+          AETHER_STORE_PASSWORD: ${{ secrets.AETHER_STORE_PASSWORD }}
+          AETHER_KEY_ALIAS: ${{ secrets.AETHER_KEY_ALIAS }}
+          AETHER_KEY_PASSWORD: ${{ secrets.AETHER_KEY_PASSWORD }}
+        run: |
+          : "${KEY:?}" "${AETHER_STORE_PASSWORD:?}" "${AETHER_KEY_ALIAS:?}" "${AETHER_KEY_PASSWORD:?}"
+          export AETHER_KEYSTORE="$RUNNER_TEMP/upload.jks"
+          trap 'rm -f "$AETHER_KEYSTORE"' EXIT
+          umask 077
+          printf '%s' "$KEY" | base64 --decode > "$AETHER_KEYSTORE"
+          unset KEY
+          tauri android build --target aarch64 --apk --aab --ci
+          bundle=$(find gen/android/app/build/outputs -name '*.aab' -print -quit)
+          jarsigner -verify "$bundle"
+          keytool -printcert -jarfile "$bundle" | grep 'SHA256:'
+      - name: Check APK
+        run: |
+          apk=$(find gen/android/app/build/outputs -name '*.apk' -print -quit)
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify "$apk"
+          for lib in aether ffmpeg ffprobe; do
+            unzip -p "$apk" "lib/arm64-v8a/lib$lib.so" > "$RUNNER_TEMP/$lib.so"
+            readelf -lW "$RUNNER_TEMP/$lib.so" | awk '/LOAD/{if ($NF+0 < 16384) exit 1; n++} END{if (!n) exit 1}'
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Aether-Android-arm64
+          if-no-files-found: error
+          path: |
+            gen/android/app/build/outputs/**/*.apk
+            gen/android/app/build/outputs/**/*.aab
+            dist/Aether-FFmpeg-*-Source.tar.xz
+            Cargo.lock
