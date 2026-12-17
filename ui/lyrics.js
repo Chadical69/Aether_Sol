@@ -56,6 +56,11 @@ export function lyricParts(line, next, duration) {
   });
 }
 
+export function lyricScrollProgress(elapsedMs) {
+  const t = Math.min(1,Math.max(0,elapsedMs / 540));
+  return 1 - (1 - t) ** 4;
+}
+
 export function lyricProgress(part, position) {
   if (position < part.at) return 0;
   if (position >= part.end) return 100;

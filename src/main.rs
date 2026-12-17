@@ -398,6 +398,11 @@ fn playback(app: State<App>, visualize: bool) -> audio::Status { app.engine.stat
 async fn devices() -> Cmd<Vec<audio::Device>> { blocking(|| Ok(audio::devices())).await }
 
 #[tauri::command]
+fn fullscreen(window: tauri::WebviewWindow, enabled: bool) -> Cmd<()> {
+    window.set_fullscreen(enabled).map_err(error)
+}
+
+#[tauri::command]
 fn window_mode(window: tauri::WebviewWindow, mini: bool, top: bool) -> Cmd<()> {
     let min = if mini {(430.0,234.0)} else {(790.0,620.0)};
     window.set_min_size(Some(tauri::LogicalSize::new(min.0,min.1))).map_err(error)?;
@@ -468,7 +473,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![init,pending_files,frontend_ready,settings,browse,groups,track_ids,playlist_order,get_track,art,set_artwork,file_dialog,add_root,remove_root,refresh,import_files,
             favorite,record,update_tags,find_metadata,apply_metadata,autoeq_file,get_lyrics,save_lyrics,playlists,playlist_action,import_playlist,export_playlist,play,successor,pause,stop,volume,effects,
-            playback,devices,window_mode,top,media::media_state]);
+            playback,devices,window_mode,fullscreen,top,media::media_state]);
     builder.build(tauri::generate_context!()).expect("Failed to initialize Aether").run(|_app,_event| {
         #[cfg(target_os="macos")]
         if let tauri::RunEvent::Opened { urls } = _event {

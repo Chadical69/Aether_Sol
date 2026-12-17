@@ -1,4 +1,6 @@
 const paths = {
+  expand: '<path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/>',
+  collapse: '<path d="M4 9h5V4m6 0v5h5M4 15h5v5m6 0v-5h5"/>',
   home: '<path d="m3 11 9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
   history: '<path d="M3 12a9 9 0 1 1 2 6m-2-7V5m0 6h6m3-4v5l3 2"/>',
   music: '<path d="M9 18V5l12-2v13M9 18a3 2-20 1 1-6 1 3 2-20 1 1 6-1Zm12-2a3 2-20 1 1-6 1 3 2-20 1 1 6-1Z"/>',

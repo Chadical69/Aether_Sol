@@ -1,7 +1,7 @@
 import { icon, fillIcons } from './icons.js';
 import { Queue } from './queue.js';
 import { draw } from './visualizer.js';
-import { activeLyric, lyricParts, lyricProgress, parseLyrics } from './lyrics.js';
+import { activeLyric, lyricParts, lyricProgress, lyricScrollProgress, parseLyrics } from './lyrics.js';
 import { bands, parseAutoEqIndex, parseEqualizer } from './equalizer.js';
 
 const $ = (selector, node = document) => node.querySelector(selector);
@@ -283,6 +283,26 @@ function loadLyrics(text) {
   timed = parseLyrics(text).map((line,i,lines) => ({...line,parts:lyricParts(line,lines[i+1],track?.duration)}));
 }
 
+let scrollFrame;
+function centerLyric(panel, top, animate) {
+  cancelAnimationFrame(scrollFrame);
+  const start = panel.scrollTop;
+  const distance = top - start;
+  if (!animate || reducedMotion.matches || Math.abs(distance) < 2) {
+    panel.scrollTop = top;
+    return;
+  }
+  const began = performance.now();
+  function step(now) {
+    if (!panel.isConnected || !followLyrics) return;
+    const progress = lyricScrollProgress(now - began);
+    panel.scrollTop = start + distance * progress;
+    if (progress < 1) scrollFrame = requestAnimationFrame(step);
+  }
+  scrollFrame = requestAnimationFrame(step);
+}
+window.addEventListener('resize',() => syncLyrics(false,true));
+
 function syncLyrics(animate = false, recenter = false) {
   const panel = $('#lyrics[data-timed]');
   if (!panel) return;
@@ -304,7 +324,7 @@ function syncLyrics(animate = false, recenter = false) {
   }
   if (followLyrics && (changed || recenter)) {
     const top = line ? line.offsetTop - (panel.clientHeight - line.offsetHeight) / 2 : 0;
-    panel.scrollTo({top,behavior:animate && !reducedMotion.matches ? 'smooth' : 'auto'});
+    centerLyric(panel,top,animate);
   }
 }
 
@@ -342,7 +362,7 @@ function prefSelect(key, values, selected) {
 function effectRange(key, min, max, step) {
   return `<input type="range" data-fx="${key}" aria-label="${esc(key)}" min="${min}" max="${max}" step="${step}" value="${prefs.fx[key]}"><output>${prefs.fx[key]}</output>`;
 }
-function togglePref(key, value, type = 'pref') { return `<input type="checkbox" data-${type}="${key}" ${value ? 'checked' : ''}>`; }
+function togglePref(key, value, type = 'pref') { return `<input type="checkbox" role="switch" data-${type}="${key}" ${value ? 'checked' : ''}>`; }
 function setting(title, content, id = '') { return `<section class="setting" ${id ? attr('setting',id) : ''}><h2>${title}</h2>${content}</section>`; }
 function equalizerControls() {
   const selected = prefs.eqName;
@@ -392,14 +412,48 @@ function settingsPage() {
   return head('Settings','') + '<div class="settings-grid">' + appearance + audio + equalizer + effects + folders + metadata + keyboard + advanced + '</div>';
 }
 
+let immersive = false, switching = false, idleTimer, savedScroll;
+function showControls() {
+  document.body.classList.remove('idle');
+  clearTimeout(idleTimer);
+  if (immersive) idleTimer = setTimeout(() => document.body.classList.add('idle'),3500);
+}
+for (const event of ['pointermove','pointerdown','keydown','focusin']) {
+  document.addEventListener(event,() => { if (immersive) showControls(); });
+}
+async function toggleFullscreen() {
+  if (mini || !track || switching) return;
+  switching = true;
+  try {
+    if (!immersive) savedScroll = page.scrollTop;
+    await invoke('fullscreen',{enabled:!immersive});
+    immersive = !immersive;
+    document.body.classList.toggle('immersive',immersive);
+    showControls();
+    await render();
+    page.scrollTop = immersive ? 0 : savedScroll;
+    if (immersive) page.focus({preventScroll:true});
+    else $('.topbar [data-action=fullscreen]').focus({preventScroll:true});
+  } finally {
+    switching = false;
+  }
+}
+
+function listeningView() {
+  return '<section class="listening">' + iconButton('Exit fullscreen (Esc)','fullscreen','collapse') +
+    '<div class="sleeve">' + art(track.id,'album') + '<h1>' + esc(track.title) + '</h1><p>' +
+    esc(fallback(track.artist,'Unknown artist')) + '</p></div><div id="lyrics-tab">' + lyricDisplay() + '</div></section>';
+}
+
 async function render() {
   const pass = ++revision;
-  const view = current.view;
+  const view = immersive ? 'listening' : current.view;
   sidebar();
   $('[data-action=back]').disabled = navIndex === 0;
   $('[data-action=forward]').disabled = navIndex >= nav.length-1;
   let html;
-  if (mini) {
+  if (immersive) html = listeningView();
+  else if (mini) {
     html = head(track?.title || 'Mini-player',track?.artist || 'Select a track in your library.');
   } else if (view === 'home') html = await home();
   else if (view === 'settings') html = settingsPage();
@@ -494,6 +548,7 @@ function updateTransport() {
     mute.setAttribute('aria-pressed',String(muted));
     mute.innerHTML = icon(muted ? 'mute' : 'volume');
   }
+  $('.topbar [data-action=fullscreen]').disabled = !track;
   $('#seek').disabled = !track?.duration;
   if (!draggingSeek) paintPosition(position);
   syncLyrics();
@@ -559,7 +614,7 @@ async function trackChanged(item, record = true) {
       syncLyrics(false,true);
     }
   }).catch(() => {});
-  if (mini || current.view === 'now' || current.view === 'queue') await render();
+  if (immersive || mini || current.view === 'now' || current.view === 'queue') await render();
 }
 
 async function openIndex(index, at = 0, startPaused = false, record = true) {
@@ -859,6 +914,7 @@ async function browseAutoEq(node) {
 }
 
 const actions = {
+  fullscreen: toggleFullscreen,
   back: () => stepNav(-1), forward: () => stepNav(1), 'browse-songs': () => go('songs'),
   toggle, next: () => next(), previous,
   shuffle: async () => { queue.shuffle = !queue.shuffle; queue.order = null; await refreshQueue(); },
@@ -948,6 +1004,9 @@ function paginate(delta) {
 document.addEventListener('click', event => {
   const node = event.target.closest('button');
   if (!node || node.disabled) return;
+  if (node.matches('.icon,.play') && !reducedMotion.matches) {
+    node.animate([{scale:'.92 .86'},{scale:'1'}],{duration:180,easing:'ease-out'});
+  }
   if (node.dataset.action) { const action = actions[node.dataset.action]; if (action) run(() => action(node)); return; }
   if (node.dataset.view) {
     $('#search').value = '';
@@ -1000,6 +1059,11 @@ $('#search').addEventListener('input', event => {
   }),180);
 });
 document.addEventListener('keydown', event => {
+  if (!$('#dialog').open && (event.key === 'F11' || (immersive && event.key === 'Escape'))) {
+    event.preventDefault();
+    if (!event.repeat) run(toggleFullscreen);
+    return;
+  }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); $('#search').focus(); return; }
   if (event.key === 'Escape' && document.activeElement === $('#search')) { $('#search').blur(); return; }
   if (event.repeat || $('#dialog').open || event.target.closest('button,input,select,textarea,[contenteditable]')) return;

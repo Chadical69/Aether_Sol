@@ -1,7 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { activeLyric, lyricParts, lyricProgress, parseLyrics } from '../ui/lyrics.js';
+import { activeLyric, lyricParts, lyricProgress, lyricScrollProgress, parseLyrics } from '../ui/lyrics.js';
 import { parseAutoEqIndex, parseEqualizer } from '../ui/equalizer.js';
+
+test('lyric scrolling eases to a stop without overshooting on delayed frames', () => {
+  assert.equal(lyricScrollProgress(-1),0);
+  assert.ok(lyricScrollProgress(270) > .5);
+  assert.ok(lyricScrollProgress(270) < 1);
+  assert.equal(lyricScrollProgress(540),1);
+  assert.equal(lyricScrollProgress(1200),1);
+});
 
 test('LRC follows repeated timestamps, offsets, and seeks backward', () => {
   const lines = parseLyrics('[offset:-50]\n[00:05.05][00:09.05]Refrain\n[00:02.05]<00:02.05>First [3:50] line');
