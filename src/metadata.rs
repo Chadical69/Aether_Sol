@@ -33,6 +33,41 @@ fn read(response: Response, limit: u64) -> Result<Vec<u8>, String> {
     Ok(result)
 }
 
+#[derive(Serialize)]
+pub struct LyricMatch {
+    title: String,
+    artist: String,
+    album: String,
+    duration: f64,
+    lyrics: String,
+}
+
+fn lyric_match(item: &Value) -> Option<LyricMatch> {
+    let lyrics = ["syncedLyrics","plainLyrics"].into_iter()
+        .map(|key| text(item,key).trim()).find(|s| !s.is_empty() && s.len() <= 500_000)?;
+    Some(LyricMatch {
+        title: text(item,"trackName").to_owned(),
+        artist: text(item,"artistName").to_owned(),
+        album: text(item,"albumName").to_owned(),
+        duration: item["duration"].as_f64().unwrap_or_default(),
+        lyrics: lyrics.to_owned(),
+    })
+}
+
+pub fn find_lyrics(track: &Track) -> Result<Vec<LyricMatch>, String> {
+    let mut query = vec![("track_name",track.title.trim())];
+    if !track.artist.trim().is_empty() { query.push(("artist_name",track.artist.trim())); }
+    let response = client(Policy::none())?.get("https://lrclib.net/api/search").query(&query)
+        .send().map_err(|_| "Could not reach LRCLIB. Check your connection.")?;
+    if response.status() == StatusCode::TOO_MANY_REQUESTS { return Err("LRCLIB is busy. Try again later.".into()); }
+    let items: Vec<Value> = serde_json::from_slice(&read(response, 2_000_000)?)
+        .map_err(|_| "Invalid response from LRCLIB")?;
+    let mut matches: Vec<_> = items.iter().filter_map(lyric_match).collect();
+    matches.sort_by(|a,b| (a.duration-track.duration).abs().total_cmp(&(b.duration-track.duration).abs()));
+    matches.truncate(12);
+    Ok(matches)
+}
+
 fn quoted(value: &str) -> String {
     let escaped = value.trim().chars().take(160).flat_map(|character| {
         ['\\', character].into_iter().skip(usize::from(!matches!(character, '"' | '\\')))
@@ -143,6 +178,15 @@ pub fn autoeq_file(path: Option<[String; 3]>) -> Result<String, String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn lyrics_prefer_timestamps_and_skip_empty_results() {
+        let mut item = json!({"syncedLyrics":"[00:01]hello","plainLyrics":"hello"});
+        assert_eq!(lyric_match(&item).unwrap().lyrics,"[00:01]hello");
+        item["syncedLyrics"] = json!(" ");
+        assert_eq!(lyric_match(&item).unwrap().lyrics,"hello");
+        assert!(lyric_match(&json!({"instrumental":true})).is_none());
+    }
 
     #[test]
     fn extracts_unique_releases_and_validates_ids() {

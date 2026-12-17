@@ -45,6 +45,12 @@ To look up metadata, choose **MusicBrainz** under **Settings → Metadata**, the
 
 In **Now Playing → Lyrics**, Aether scrolls to the current line and sweeps a highlight across the text. Enhanced LRC uses the file’s word timestamps. Standard LRC estimates the sweep between line cues. Click a line to seek, or scroll ahead and select **Follow playback** to return. Plain lyrics remain readable and editable without timestamps.
 
+When lyrics are missing, choose **Download lyrics** and confirm the LRCLIB search. Only the title and artist are sent. Preview a synced or plain version and select **Save to library**. Aether stores the selection in SQLite for offline playback and leaves the audio file unchanged.
+
+The mini-player follows timed lyrics. In fullscreen (F11), the glow uses a color sampled from the cover and responds to playback energy. Missing or grayscale artwork uses the theme accent. Reduced motion keeps the glow steady.
+
+Under **Settings > Audio output**, choose **Refresh devices** after connecting a DAC. Hi-Res indicates a driver-reported stream format of at least 24 bits at 88.2 kHz or above with the default channel count. Shared audio mixers and floating-point formats can differ from physical DAC resolution. The requested rate is optional and the active stream is shown during playback.
+
 In **Settings → Equalizer**, choose **Import EQ file** for an AutoEq or Equalizer APO text preset, or **Browse AutoEq** to search headphone profiles and download one. Peak and shelf filters keep their supplied frequency, gain and Q. GraphicEQ curves are approximated using the ten graphic bands. Both flows apply and save the preset for offline reuse. [AutoEq project and headphone measurements](https://github.com/jaakkopasanen/AutoEq)
 
 ## Project documentation

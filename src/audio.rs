@@ -9,15 +9,46 @@ const WAVE_SAMPLES: usize = 1024;
 #[derive(Clone, Debug, Serialize)]
 pub struct Device { pub index: usize, pub name: String, pub rate: u32, pub depth: u16, pub channels: u16 }
 
-pub fn devices() -> Vec<Device> {
-    cpal::default_host().output_devices().ok().into_iter().flatten().enumerate()
-        .filter_map(|(index, dev)| describe(&dev, index).ok()).collect()
+#[derive(Serialize)]
+pub struct OutputChoice {
+    index: Option<usize>,
+    name: String,
+    rate: u32,
+    depth: u16,
+    rates: Vec<u32>,
+    hi_res: Option<u32>,
 }
 
-fn describe(dev: &cpal::Device, index: usize) -> Result<Device, String> {
-    let config = dev.default_output_config().map_err(|e| e.to_string())?;
-    Ok(Device { index, name: dev.name().unwrap_or_else(|_| "Audio device".into()), rate: config.sample_rate().0,
-        depth: (config.sample_format().sample_size() * 8) as u16, channels: config.channels() })
+pub fn devices() -> Vec<OutputChoice> {
+    let host = cpal::default_host();
+    let default = host.default_output_device().and_then(|dev| describe(&dev, None));
+    default.into_iter().chain(host.output_devices().ok().into_iter().flatten().enumerate()
+        .filter_map(|(index, dev)| describe(&dev, Some(index)))).collect()
+}
+
+fn describe(dev: &cpal::Device, index: Option<usize>) -> Option<OutputChoice> {
+    let config = dev.default_output_config().ok()?;
+    let mut rates = vec![config.sample_rate().0];
+    let mut hi_res = (config.sample_format().sample_size() >= 3 && rates[0] >= 88200).then_some(rates[0]);
+    for range in dev.supported_output_configs().ok().into_iter().flatten() {
+        if range.channels() != config.channels() { continue; }
+        let min = range.min_sample_rate().0;
+        // Some drivers expose an open-ended range. Keep the selectable buffer sizes bounded.
+        let max = range.max_sample_rate().0.min(768000);
+        if min > max { continue; }
+        rates.extend([44100,48000,88200,96000,176400,192000,352800,384000,max]
+            .into_iter().filter(|rate| (min..=max).contains(rate)));
+        if range.sample_format().sample_size() >= 3 && max >= 88200 {
+            hi_res = hi_res.max(Some(max));
+        }
+    }
+    rates.sort_unstable();
+    rates.dedup();
+    Some(OutputChoice {
+        index, name: dev.name().unwrap_or_else(|_| "Audio device".into()),
+        rate: config.sample_rate().0, depth: (config.sample_format().sample_size() * 8) as u16,
+        rates, hi_res,
+    })
 }
 
 #[derive(Clone, Default)]
@@ -163,8 +194,10 @@ fn start(decoder: &Decoder, shared: &Arc<Shared>, track: Track, offset: f64, ind
     if let Some(rate) = requested_rate {
         let format = supported.sample_format();
         let channels = supported.channels();
-        if let Ok(mut configs) = dev.supported_output_configs() {
-            if let Some(config) = configs.find(|c| c.channels() == channels && c.sample_format() == format && c.min_sample_rate().0 <= rate && c.max_sample_rate().0 >= rate) {
+        if let Ok(configs) = dev.supported_output_configs() {
+            let selected = configs.filter(|c| c.channels() == channels && c.min_sample_rate().0 <= rate && c.max_sample_rate().0 >= rate)
+                .max_by_key(|c| (c.sample_format().sample_size() >= 3, c.sample_format() == format, c.sample_format().sample_size()));
+            if let Some(config) = selected {
                 supported = config.with_sample_rate(cpal::SampleRate(rate));
             }
         }

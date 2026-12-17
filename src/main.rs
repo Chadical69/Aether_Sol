@@ -288,6 +288,15 @@ async fn autoeq_file(path: Option<[String; 3]>) -> Cmd<String> {
 }
 
 #[tauri::command]
+async fn find_lyrics(app: State<'_, App>, id: i64) -> Cmd<Vec<metadata::LyricMatch>> {
+    let db = app.db_path.clone();
+    blocking(move || {
+        let track = database::track(&database::connect(&db).map_err(error)?,id).map_err(error)?;
+        metadata::find_lyrics(&track)
+    }).await
+}
+
+#[tauri::command]
 async fn get_lyrics(app: State<'_, App>, id: i64) -> Cmd<String> {
     let db = app.db_path.clone();
     let decoder = app.decoder.clone();
@@ -395,7 +404,7 @@ fn effects(app: State<App>, value: Effects, crossfade: f32) { app.engine.effects
 #[tauri::command]
 fn playback(app: State<App>, visualize: bool) -> audio::Status { app.engine.status(visualize) }
 #[tauri::command]
-async fn devices() -> Cmd<Vec<audio::Device>> { blocking(|| Ok(audio::devices())).await }
+async fn devices() -> Cmd<Vec<audio::OutputChoice>> { blocking(|| Ok(audio::devices())).await }
 
 #[tauri::command]
 fn fullscreen(window: tauri::WebviewWindow, enabled: bool) -> Cmd<()> {
@@ -472,7 +481,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![init,pending_files,frontend_ready,settings,browse,groups,track_ids,playlist_order,get_track,art,set_artwork,file_dialog,add_root,remove_root,refresh,import_files,
-            favorite,record,update_tags,find_metadata,apply_metadata,autoeq_file,get_lyrics,save_lyrics,playlists,playlist_action,import_playlist,export_playlist,play,successor,pause,stop,volume,effects,
+            favorite,record,update_tags,find_metadata,apply_metadata,autoeq_file,find_lyrics,get_lyrics,save_lyrics,playlists,playlist_action,import_playlist,export_playlist,play,successor,pause,stop,volume,effects,
             playback,devices,window_mode,fullscreen,top,media::media_state]);
     builder.build(tauri::generate_context!()).expect("Failed to initialize Aether").run(|_app,_event| {
         #[cfg(target_os="macos")]

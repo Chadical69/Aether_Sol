@@ -1,3 +1,23 @@
+export function coverColor(pixels) {
+  let best = 0, color = '';
+  for (let i = 0; i < pixels.length; i += 4) {
+    const r = pixels[i], g = pixels[i+1], b = pixels[i+2];
+    const high = Math.max(r,g,b);
+    const score = (high - Math.min(r,g,b)) * high * pixels[i+3];
+    if (score > best) {
+      best = score;
+      color = 'rgb(' + [r,g,b].join(',') + ')';
+    }
+  }
+  return color;
+}
+
+export function glowLevel(wave) {
+  let energy = 0;
+  for (const sample of wave) energy += sample * sample;
+  return .34 + .66 * Math.min(1,4 * Math.sqrt(energy / (wave.length || 1)));
+}
+
 let transform;
 
 function plan(length) {

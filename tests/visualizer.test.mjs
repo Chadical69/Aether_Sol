@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { spectrum } from '../ui/visualizer.js';
+import { coverColor, glowLevel, spectrum } from '../ui/visualizer.js';
+
+test('glow follows signal energy and picks visible cover color', () => {
+  assert.equal(coverColor([0,0,0,255,20,120,224,255,255,0,0,0]),'rgb(20,120,224)');
+  assert.equal(coverColor([12,12,12,255]),'');
+  assert.equal(glowLevel([]),glowLevel([0]));
+  assert.ok(glowLevel([-.1,.1]) > glowLevel([0]));
+  assert.equal(glowLevel([1]),1);
+});
 
 const rate = 48000;
 const length = 1024;

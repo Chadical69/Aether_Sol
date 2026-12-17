@@ -1,6 +1,6 @@
 import { icon, fillIcons } from './icons.js';
 import { Queue } from './queue.js';
-import { draw } from './visualizer.js';
+import { coverColor, draw, glowLevel } from './visualizer.js';
 import { activeLyric, lyricParts, lyricProgress, lyricScrollProgress, parseLyrics } from './lyrics.js';
 import { bands, parseAutoEqIndex, parseEqualizer } from './equalizer.js';
 
@@ -33,7 +33,7 @@ let roots = [], playlists = [], favorites = new Set(), devices = [];
 let track = null, position = 0, playing = false, running = false, draggingSeek = false;
 let queue = new Queue(), bufferedNext = -1, transition = 0, transportRevision = 0;
 let version = '', scanStatus = '', lyricText = '', timed = [], nowPanel = 'lyrics', mini = false, sleepTimer;
-let followLyrics = true, lyricRequest = 0;
+let loadingLyrics = false, followLyrics = true, lyricRequest = 0;
 let autoeqCatalog, autoeqLoading = false, autoeqDownloading = false;
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 let current = { view:'home', filter:'', offset:0 }, nav = [current], navIndex = 0, revision = 0;
@@ -98,6 +98,16 @@ const artObserver = new IntersectionObserver(entries => {
       const img = document.createElement('img');
       img.alt = '';
       img.decoding = 'async';
+      const stage = target.closest('.listening');
+      if (stage) img.onload = () => {
+        if (!img.isConnected) return;
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 12;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        ctx.drawImage(img,0,0,12,12);
+        stage.style.setProperty('--cover-color',coverColor(ctx.getImageData(0,0,12,12).data));
+      };
       img.src = src;
       target.append(img);
     });
@@ -259,6 +269,7 @@ async function queuePage() {
     rows(await queueRows(),'queue',current.offset) + pager(current.offset,queue.items.length);
 }
 function lyricDisplay() {
+  if (loadingLyrics) return '<p class="muted">Loading lyrics...</p>';
   let content = '<p class="muted">No lyrics for this track.</p>';
   if (timed.length) {
     content = timed.map((line,i) => {
@@ -271,12 +282,13 @@ function lyricDisplay() {
       }).join('');
       return `<button type="button" class="lyric-line" data-action="seek-lyric" data-index="${i}"${line.text ? '' : ` aria-label="Seek to ${time(line.at)}"`}>${words || '&nbsp;'}</button>`;
     }).join('');
-  } else if (lyricText) {
+  } else if (lyricText.trim()) {
     content = `<p>${esc(lyricText)}</p>`;
   }
+  const download = lyricText.trim() ? '' : button('Download lyrics','download-lyrics','download');
   const follow = timed.length ? button('Follow playback','follow-lyrics','visual','soft',`aria-pressed="${followLyrics}"`) : '';
   return `<div class="lyrics" id="lyrics" tabindex="0" role="region" aria-label="Lyrics"${timed.length ? ' data-timed' : ''}>${content}</div>
-    <div class="toolbar">${follow}${button('Edit lyrics','edit-lyrics','more')}</div>`;
+    <div class="toolbar">${download}${follow}${button('Edit lyrics','edit-lyrics','more')}</div>`;
 }
 function loadLyrics(text) {
   lyricText = text;
@@ -386,13 +398,26 @@ function equalizerControls() {
   return setting('Equalizer',preset + filters + field('Preamp (dB)',effectRange('preamp',-24,12,.1)) +
     tools + '<input type="file" id="eq-file" accept=".txt,.eq,text/plain" hidden aria-label="Equalizer preset file">' + browser);
 }
+function outputControls() {
+  const selected = devices.find(d => d.index === prefs.device);
+  const options = devices.map(d => [d.index ?? '',(d.index === null ? 'System default - ' : '') + d.name + (d.hi_res ? ' (Hi-Res)' : '')]);
+  if (!devices.some(d => d.index === null)) options.unshift(['','System default']);
+  if (!selected && prefs.device != null) options.push([prefs.device,'Unavailable device']);
+  const rates = selected?.rates || [];
+  const choices = rates.map(rate => [rate,rate/1000 + ' kHz']);
+  if (prefs.rate && !rates.includes(prefs.rate)) choices.push([prefs.rate,'Unavailable - using default']);
+  return field('Device',prefSelect('device',options,prefs.device ?? '')) +
+    field('Requested sample rate',prefSelect('rate',[['','Device default'],...choices],prefs.rate ?? '')) +
+    (selected ? '<p class="muted">Driver default ' + selected.rate/1000 + ' kHz / ' + selected.depth + ' bit</p>' : '') +
+    (selected?.hi_res ? '<p class="muted">Hi-Res output available up to ' + selected.hi_res/1000 + ' kHz (driver reported)</p>' : '');
+}
 function settingsPage() {
   const appearance = setting('Appearance',field('Theme',prefSelect('theme',[['midnight','Midnight'],['aurora','Aurora'],['amoled','AMOLED black'],['light','Light']],prefs.theme)) +
     field('Accent',`<input type="color" data-pref="accent" value="${esc(themeAccent())}" title="Aurora uses its mint theme accent"${prefs.theme === 'aurora' ? ' disabled' : ''}>`) +
     field('Visualizer',prefSelect('visual',[['off','Off'],['bars','Frequency bars'],['spectrum','Spectrum'],['wave','Waveform'],['circle','Circular spectrum'],['minimal','Minimal waveform']],prefs.visual)) +
     field('Always on top',togglePref('top',prefs.top)));
-  const audio = setting('Audio output',field('Device',prefSelect('device',[['','System default'],...devices.map(d => [d.index,`${d.name} · ${d.rate/1000} kHz · ${d.depth} bit`])],prefs.device ?? '')) +
-    field('Requested sample rate',prefSelect('rate',[['','Device default'],...[44100,48000,88200,96000,176400,192000].map(rate=>[rate,rate/1000 + ' kHz'])],prefs.rate ?? '')) +
+  const audio = setting('Audio output','<div id="devices">' + outputControls() + '</div>' +
+    button('Refresh devices','refresh-devices') +
     '<div id="output-detail" class="muted"></div>', 'audio');
   const equalizer = equalizerControls();
   const effects = setting('Playback and effects',field('Playback speed',effectRange('speed',.5,2,.05)) +
@@ -454,7 +479,7 @@ async function render() {
   let html;
   if (immersive) html = listeningView();
   else if (mini) {
-    html = head(track?.title || 'Mini-player',track?.artist || 'Select a track in your library.');
+    html = track ? '<div id="lyrics-tab">' + lyricDisplay() + '</div>' : head('Mini-player','Select a track in your library.');
   } else if (view === 'home') html = await home();
   else if (view === 'settings') html = settingsPage();
   else if (view === 'playlists') html = playlistPage();
@@ -511,6 +536,7 @@ function paintPosition(value) {
 }
 
 function updateTransport() {
+  if (!playing) $('.listening')?.style.removeProperty('--signal');
   $('#bar-title').textContent = track?.title || 'Nothing playing';
   $('#bar-artist').textContent = track?.artist || (track ? 'Unknown artist' : 'Choose music from your library');
   const target = $('#bar-art');
@@ -595,6 +621,7 @@ async function trackChanged(item, record = true) {
   const request = ++lyricRequest;
   track = item;
   followLyrics = true;
+  loadingLyrics = true;
   loadLyrics('');
   updateTransport();
   if (record) {
@@ -605,15 +632,16 @@ async function trackChanged(item, record = true) {
     navigator.mediaSession.metadata = new MediaMetadata({title:item.title,artist:item.artist,album:item.album});
   }
   const id = item.id;
-  invoke('get_lyrics',{id}).then(value => {
+  invoke('get_lyrics',{id}).catch(() => '').then(value => {
     if (track?.id !== id || request !== lyricRequest) return;
+    loadingLyrics = false;
     loadLyrics(value);
     const tab = $('#lyrics-tab');
     if (tab) {
       tab.innerHTML = lyricDisplay();
       syncLyrics(false,true);
     }
-  }).catch(() => {});
+  }).catch(report);
   if (immersive || mini || current.view === 'now' || current.view === 'queue') await render();
 }
 
@@ -688,11 +716,12 @@ async function poll() {
   busy = true;
   const sequence = transportRevision;
   try {
-    const visualize = Boolean($('#visual')) && playing && !document.hidden;
+    const glow = immersive && !reducedMotion.matches && $('.listening');
+    const visualize = Boolean(glow || $('#visual')) && playing && !document.hidden;
     const status = await invoke('playback',{visualize});
     if (sequence !== transportRevision) return;
     const device = $('#output-detail');
-    if (device && status.output) device.textContent = `${status.output.name} · ${status.output.rate/1000} kHz · ${status.output.depth} bit · ${status.output.channels} channels`;
+    if (device && status.output) device.textContent = `Playing through ${status.output.name} · ${status.output.rate/1000} kHz · ${status.output.depth} bit · ${status.output.channels} channels`;
     if (status.error) {
       if (status.error !== lastError) report(status.error);
       lastError = status.error;
@@ -719,7 +748,8 @@ async function poll() {
     }
     position = status.position;
     if (!draggingSeek) paintPosition(position);
-    if (visualize) draw($('#visual'),status.wave,prefs.visual,themeAccent(),status.output?.rate);
+    if (glow) glow.style.setProperty('--signal',glowLevel(visualize ? status.wave : []));
+    else if (visualize) draw($('#visual'),status.wave,prefs.visual,themeAccent(),status.output?.rate);
     syncLyrics(playing && !status.paused);
     if (playing && Date.now()-lastSaved > 4000) await saveSession();
   } finally { busy = false; }
@@ -837,6 +867,45 @@ async function changeArtwork(id) {
   await render();
   toast(useFile ? 'Artwork updated' : 'Original artwork restored');
 }
+async function saveLyrics(id,text) {
+  await invoke('save_lyrics',{id,text});
+  if (track?.id !== id) return;
+  lyricRequest++;
+  loadingLyrics = false;
+  followLyrics = true;
+  loadLyrics(text);
+  await render();
+}
+
+async function downloadLyrics(node) {
+  const {id,title,artist} = track;
+  const request = lyricRequest;
+  const consent = await dialog('Download lyrics', '<p>Search LRCLIB using the title and artist?</p><strong>' +
+    esc(title) + '</strong><span>' + esc(artist) + '</span>', 'Search');
+  if (!consent || request !== lyricRequest) return;
+  node.disabled = true;
+  node.textContent = 'Searching...';
+  try {
+    const matches = await invoke('find_lyrics',{id});
+    if (request !== lyricRequest || $('#dialog').open) return;
+    if (!matches.length) return toast('No lyrics found on LRCLIB');
+    const options = matches.map((m,i) => opt(i,[parseLyrics(m.lyrics).length ? 'Synced' : 'Plain',time(m.duration),m.title,m.artist,m.album].filter(Boolean).join(' - '),0));
+    const pending = dialog('Choose lyrics for ' + title,
+      '<label class="dialog-field">LRCLIB matches<select name="match">' + options.join('') +
+      '</select></label><textarea aria-label="Lyrics preview" readonly></textarea>', 'Save to library');
+    const select = $('#dialog select');
+    const preview = $('#dialog textarea');
+    select.onchange = () => { preview.value = matches[select.selectedIndex].lyrics; preview.scrollTop = 0; };
+    select.onchange();
+    if (!await pending) return;
+    if (request !== lyricRequest) return toast('Track changed. Lyrics were not saved.');
+    await saveLyrics(id,preview.value);
+  } finally {
+    node.disabled = false;
+    node.textContent = 'Download lyrics';
+  }
+}
+
 async function openSettings(focus = '') {
   devices = await invoke('devices');
   await go('settings');
@@ -915,6 +984,11 @@ async function browseAutoEq(node) {
 
 const actions = {
   fullscreen: toggleFullscreen,
+  'refresh-devices': async () => {
+    devices = await invoke('devices');
+    const controls = $('#devices');
+    if (controls) controls.innerHTML = outputControls();
+  },
   back: () => stepNav(-1), forward: () => stepNav(1), 'browse-songs': () => go('songs'),
   toggle, next: () => next(), previous,
   shuffle: async () => { queue.shuffle = !queue.shuffle; queue.order = null; await refreshQueue(); },
@@ -949,10 +1023,11 @@ const actions = {
   'edit-tags': node => editTags(Number(node.dataset.id)),
   'change-art': node => changeArtwork(Number(node.dataset.id)),
   'now-panel': async node => { nowPanel = node.dataset.panel; await render(); },
+  'download-lyrics': downloadLyrics,
   'edit-lyrics': async () => {
     const id = track.id;
     const form = await dialog('Edit lyrics',`<label class="dialog-field"><span>Plain text or LRC timestamps</span><textarea name="text">${esc(lyricText)}</textarea></label>`);
-    if (form) { await invoke('save_lyrics',{id,text:form.get('text')}); if (track?.id === id) { lyricRequest++; loadLyrics(form.get('text')); await render(); } }
+    if (form) await saveLyrics(id,form.get('text'));
   },
   'follow-lyrics': () => setLyricFollow(!followLyrics),
   'seek-lyric': node => seekTo(timed[Number(node.dataset.index)]?.at),
@@ -1127,6 +1202,11 @@ page.addEventListener('change',event => run(async () => {
   if (key) prefs[key] = node.type === 'checkbox' ? node.checked : ['device','rate','crossfade'].includes(key) ?
     (node.value === '' ? null : Number(node.value)) : node.value;
   if (fx) prefs.fx[fx] = node.type === 'checkbox' ? node.checked : Number(node.value);
+  if (key === 'device') {
+    if (!devices.find(d => d.index === prefs.device)?.rates.includes(prefs.rate)) prefs.rate = null;
+    $('#devices').innerHTML = outputControls();
+    $('[data-pref=device]').focus();
+  }
   if (key === 'eqName') {
     const preset = Object.hasOwn(prefs.presets,node.value) ? prefs.presets[node.value] : eqPresets[node.value];
     if (preset) selectEqualizer(preset);
@@ -1221,7 +1301,7 @@ async function start() {
   await invoke('frontend_ready');
   const tick = async () => {
     await run(poll);
-    const animate = playing && Boolean($('#visual, #lyrics[data-timed]')) && !document.hidden;
+    const animate = playing && (Boolean($('#visual, #lyrics[data-timed]')) || (immersive && !reducedMotion.matches)) && !document.hidden;
     setTimeout(tick,animate ? 45 : running && playing ? 150 : 400);
   };
   tick();

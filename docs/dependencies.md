@@ -9,7 +9,7 @@
 | FFmpeg and FFprobe | Local codec detection, decoding, audio rate conversion and metadata |
 | notify, walkdir and rfd | File watching, recursive traversal, and native file dialogs |
 | Souvlaki and Tauri global shortcuts | Desktop transport actions and configurable platform registration support |
-| reqwest with Rustls | HTTPS requests for optional MusicBrainz metadata and Cover Art Archive |
+| reqwest with Rustls | HTTPS requests for optional MusicBrainz metadata, Cover Art Archive and [LRCLIB lyrics](https://lrclib.net/docs) |
 
 Local playback and indexing work offline. Optional metadata lookup uses [MusicBrainz](https://musicbrainz.org/doc/MusicBrainz_API) and the [Cover Art Archive](https://musicbrainz.org/doc/Cover_Art_Archive/API), and starts from the track actions menu after the user enables it. The Windows portable package uses the system WebView2 Runtime. The installer can provision WebView2 if it is missing. The AppImage targets the Ubuntu 22.04 generation and a compatible Linux desktop and sound setup.
 

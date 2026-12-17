@@ -531,7 +531,7 @@ dialog { width: min(520px,92vw); max-height: 90vh; border: 1px solid var(--strok
 dialog::backdrop { background: #0009; backdrop-filter: blur(3px); }
 dialog header,dialog footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 dialog footer { justify-content: end; margin-top: 16px; }
-#dialog-body { display: grid; gap: 9px; margin-top: 9px; }
+#dialog-body { display: grid; grid-template-columns: minmax(0,1fr); overflow-wrap: anywhere; gap: 9px; margin-top: 9px; }
 textarea { width: 100%; min-height: 155px; resize: vertical; }
 #toast {
   position: fixed;
@@ -601,8 +601,20 @@ textarea { width: 100%; min-height: 155px; resize: vertical; }
   align-items: center;
   height: 100%;
   padding-inline: 8vw;
-  background: radial-gradient(ellipse at 22% 45%,color-mix(in srgb,var(--accent) 14%,transparent),transparent 62%);
-  box-shadow: inset 0 0 10vw color-mix(in srgb,var(--accent) 24%,transparent),inset 0 0 2vw color-mix(in srgb,var(--accent) 12%,transparent);
+  position: relative;
+  isolation: isolate;
+  background: radial-gradient(ellipse at 22% 45%,color-mix(in srgb,var(--cover-color,var(--accent)) 14%,transparent),transparent 62%);
+}
+.listening::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  box-shadow: inset 0 0 12vw color-mix(in srgb,var(--cover-color,var(--accent)) 52%,transparent),
+              inset 0 0 3vw color-mix(in srgb,var(--cover-color,var(--accent)) 28%,transparent);
+  opacity: var(--signal,.34);
+  transition: opacity 140ms ease-out;
 }
 .sleeve { min-width: 0; }
 .sleeve .art { width: 100%; aspect-ratio: 1; border-radius: 3%; box-shadow: 0 16px 48px #0004; }
@@ -635,6 +647,9 @@ textarea { width: 100%; min-height: 155px; resize: vertical; }
   background: transparent;
 }
 .immersive .player,.listening > .icon { transition: opacity .36s ease-out; }
+@media (prefers-reduced-motion: reduce) {
+  .listening::before { opacity: .45; }
+}
 .immersive.idle { cursor: none; }
 .immersive.idle :is(.player,.listening > .icon):not(:focus-visible):not(:has(:focus-visible)) { opacity: 0; pointer-events: none; }
 .immersive.idle .lyric-line { cursor: none; }
@@ -643,10 +658,22 @@ textarea { width: 100%; min-height: 155px; resize: vertical; }
 .mini .sidebar,.mini .history,.mini .search,.mini .player-tools,.mini #bar-favorite,.mini .topbar [data-view=queue],.mini .topbar [data-action=folders] { display: none; }
 .mini .workspace { grid-template-rows: 42px minmax(0,1fr); }
 .mini .topbar { padding: 0 13px; }
-.mini main { padding: 14px; }
+#devices { display: grid; gap: 8px; }
+#devices p { margin: 0; }
+#devices p + p { color: var(--accent-text); }
+.dialog-field select { min-width: 0; max-width: 100%; }
+.mini textarea { min-height: 56px; }
+.mini main { padding: 0 16px; }
+.mini .track-label,.mini [data-action=edit-lyrics],.mini [data-action=follow-lyrics][aria-pressed=true] { display: none; }
+.mini #lyrics-tab { height: 100%; display: flex; gap: 8px; align-items: center; }
+.mini .lyrics { flex: 1; min-width: 0; max-height: 100%; text-align: center; }
+.mini .lyrics[data-timed] { --lyrics-height: calc(100vh - 129px); }
+.mini .lyric-line { font-size: 17px; transform-origin: center; padding: 6px 0; }
+.mini .lyrics p { margin: 0; }
+.mini [data-action=follow-lyrics] { font-size: 0; gap: 0; padding: 8px; }
 .mini .page-head { margin: 0; }
 .mini .page-head h1 { font-size: 26px; }
-.mini .player { grid-template-columns: minmax(125px,1fr) minmax(170px,1.25fr); padding: 0 13px; }
+.mini .player { grid-template-columns: 48px minmax(0,1fr); padding: 0 16px; }
 .mini #toast { bottom: 100px; left: 50%; }
 @media (max-height: 680px) {
   main[data-view=now] { padding-block: 12px; }
