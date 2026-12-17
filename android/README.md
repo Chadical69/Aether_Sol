@@ -17,14 +17,17 @@ The [Android workflow](../.github/workflows/android.yml) builds a debug APK on p
 For a local Linux x64 build, follow the workflow's toolchain step for JDK 17, Node 22, Rust 1.95, Android SDK 36, NDK 28.2.13676358 and Tauri CLI 2.9.6. Export `ANDROID_HOME` and `NDK_HOME`, then from a clean checkout run the following.
 
 ```bash
-tauri android init --ci
-tauri icon assets/icon.png
+cargo install tauri-cli --version '=2.9.6' --locked
+cargo tauri android init --ci
+cargo tauri icon assets/icon.png
 bash scripts/build-ffmpeg.sh android
 node android/prepare.mjs
-tauri android build --target aarch64 --apk true --debug --ci
+cargo tauri android build --target aarch64 --apk true --debug --ci
 ```
 
-The preparation step overlays these Kotlin files on the generated project and packages the ARM64 FFmpeg tools for extraction into the native library directory. The generated project in `gen/android` is disposable. Use separate checkouts for Android and desktop builds because the codec build writes to `vendor/runtime`.
+Gradle records the CLI launcher during initialization. If an earlier build failed with `Cannot find module .../tauri`, move the old `gen/android` directory aside and regenerate it with `cargo tauri android init --ci`.
+
+The preparation step overlays these Kotlin files on the generated project and packages the ARM64 FFmpeg tools for extraction into the native library directory. Use separate checkouts for Android and desktop builds because the codec build writes to `vendor/runtime`.
 
 For a signed candidate, configure the Actions secrets `AETHER_KEYSTORE_BASE64` (base64 upload keystore), `AETHER_STORE_PASSWORD`, `AETHER_KEY_ALIAS` and `AETHER_KEY_PASSWORD`. Once the workflow is on the default branch, choose **Run workflow**, select a trusted Android revision and enable **Sign with the Android upload key**. Retain the upload key for updates. Keep the FFmpeg source archive and notices with the distribution.
 

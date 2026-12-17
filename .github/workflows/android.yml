@@ -47,16 +47,17 @@ jobs:
           rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android
           if [[ ! -f Cargo.lock ]]; then cargo generate-lockfile; fi
           cargo fetch --locked --target aarch64-linux-android
-          npm install --global @tauri-apps/cli@2.9.6
+          cargo install tauri-cli --version '=2.9.6' --locked
       - name: Prepare ARM64 app
         run: |
-          tauri android init --ci
-          tauri icon assets/icon.png
+          # Gradle reuses the launcher selected during Android initialization.
+          cargo tauri android init --ci
+          cargo tauri icon assets/icon.png
           bash scripts/build-ffmpeg.sh android
           node android/prepare.mjs
       - name: Build debug APK
         if: ${{ !inputs.signed }}
-        run: tauri android build --target aarch64 --apk true --debug --ci
+        run: cargo tauri android build --target aarch64 --apk true --debug --ci
       - name: Build signed APK and bundle
         if: ${{ inputs.signed }}
         env:
@@ -71,7 +72,7 @@ jobs:
           umask 077
           printf '%s' "$KEY" | base64 --decode > "$AETHER_KEYSTORE"
           unset KEY
-          tauri android build --target aarch64 --apk true --aab true --ci
+          cargo tauri android build --target aarch64 --apk true --aab true --ci
       - name: Verify and package Android downloads
         env:
           VARIANT: ${{ inputs.signed && 'release' || 'debug' }}
