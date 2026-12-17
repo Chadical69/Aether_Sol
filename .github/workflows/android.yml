@@ -1,4 +1,4 @@
-name: Android candidate
+name: Build Android APK and AAB
 on:
   push:
     branches: [release/android]
@@ -14,6 +14,9 @@ jobs:
   android:
     runs-on: ubuntu-24.04
     timeout-minutes: 100
+    defaults:
+      run:
+        shell: bash
     env:
       NDK_VERSION: 28.2.13676358
       CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS: -C link-arg=-Wl,-z,max-page-size=16384
@@ -26,6 +29,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Check version and shared player
+        id: version
+        run: |
+          version="$(node scripts/check-version.mjs)"
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+          node --test tests/*.test.mjs
       - uses: android-actions/setup-android@v3
       - name: Install toolchains
         run: |
@@ -34,11 +43,11 @@ jobs:
           rustup toolchain install 1.95.0 --profile minimal
           rustup default 1.95.0
           rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android
+          if [[ ! -f Cargo.lock ]]; then cargo generate-lockfile; fi
+          cargo fetch --locked --target aarch64-linux-android
           npm install --global @tauri-apps/cli@2.9.6
       - name: Prepare ARM64 app
         run: |
-          node scripts/check-version.mjs
-          node --test tests/*.test.mjs
           tauri android init --ci
           tauri icon assets/icon.png
           bash scripts/build-ffmpeg.sh android
@@ -61,23 +70,44 @@ jobs:
           printf '%s' "$KEY" | base64 --decode > "$AETHER_KEYSTORE"
           unset KEY
           tauri android build --target aarch64 --apk --aab --ci
-          bundle=$(find gen/android/app/build/outputs -name '*.aab' -print -quit)
-          jarsigner -verify "$bundle"
-          keytool -printcert -jarfile "$bundle" | grep 'SHA256:'
-      - name: Check APK
+      - name: Verify and package Android downloads
+        env:
+          VARIANT: ${{ inputs.signed && 'release' || 'debug' }}
+          VERSION: ${{ steps.version.outputs.value }}
         run: |
-          apk=$(find gen/android/app/build/outputs -name '*.apk' -print -quit)
+          outputs=gen/android/app/build/outputs
+          mkdir -p dist/android
+          name="Aether-$VERSION-Android-arm64-$VARIANT"
+          mapfile -t apks < <(find "$outputs/apk" -type f -name '*.apk')
+          [[ ${#apks[@]} == 1 ]] || { echo "::error::Expected one ARM64 APK"; exit 1; }
+          apk="${apks[0]}"
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify "$apk"
           for lib in aether ffmpeg ffprobe; do
             unzip -p "$apk" "lib/arm64-v8a/lib$lib.so" > "$RUNNER_TEMP/$lib.so"
-            readelf -lW "$RUNNER_TEMP/$lib.so" | awk '/LOAD/{if ($NF+0 < 16384) exit 1; n++} END{if (!n) exit 1}'
+            readelf -lW "$RUNNER_TEMP/$lib.so" | awk '$1=="LOAD"{print $NF}' > "$RUNNER_TEMP/alignments"
+            test -s "$RUNNER_TEMP/alignments"
+            while read -r alignment; do
+              (( alignment >= 16384 )) || { echo "::error::lib$lib.so lacks 16 KB alignment"; exit 1; }
+            done < "$RUNNER_TEMP/alignments"
           done
+          cp "$apk" "dist/android/$name.apk"
+          if [[ "$VARIANT" == release ]]; then
+            mapfile -t bundles < <(find "$outputs/bundle" -type f -name '*.aab')
+            [[ ${#bundles[@]} == 1 ]] || { echo "::error::Expected one signed AAB"; exit 1; }
+            jarsigner -verify "${bundles[0]}"
+            keytool -printcert -jarfile "${bundles[0]}" | grep 'SHA256:'
+            cp "${bundles[0]}" "dist/android/$name.aab"
+          fi
+          (cd dist/android && sha256sum Aether-* > SHA256SUMS.txt)
       - uses: actions/upload-artifact@v4
         with:
-          name: Aether-Android-arm64
+          name: Aether-Android-arm64-${{ inputs.signed && 'release' || 'debug' }}-${{ steps.version.outputs.value }}
+          if-no-files-found: error
+          path: dist/android/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Android-build-sources-${{ steps.version.outputs.value }}
           if-no-files-found: error
           path: |
-            gen/android/app/build/outputs/**/*.apk
-            gen/android/app/build/outputs/**/*.aab
             dist/Aether-FFmpeg-*-Source.tar.xz
             Cargo.lock

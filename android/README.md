@@ -12,7 +12,7 @@ Import music before importing an M3U or M3U8 playlist. Aether matches paths agai
 
 ## Build a candidate
 
-The [Android workflow](../.github/workflows/android.yml) builds a debug APK on pushes to `release/android`. It also supports a manual signed build. It uploads workflow artifacts without publishing to a store. The desktop tag workflow is separate.
+The [Android workflow](../.github/workflows/android.yml) builds a debug APK on pushes to `release/android`. Open **Actions → Build Android APK and AAB**, select the run, then download the **Aether-Android-arm64** artifact. Extract it to find the APK and `SHA256SUMS.txt`. Signed builds also include an AAB. The **Android-build-sources** artifact contains the FFmpeg source archive and Cargo lockfile. The workflow does not publish to a store.
 
 For a local Linux x64 build, follow the workflow's toolchain step for JDK 17, Node 22, Rust 1.95, Android SDK 36, NDK 28.2.13676358 and Tauri CLI 2.9.6. Export `ANDROID_HOME` and `NDK_HOME`, then from a clean checkout run the following.
 
@@ -26,7 +26,7 @@ tauri android build --target aarch64 --apk --debug --ci
 
 The preparation step overlays these Kotlin files on the generated project and packages the ARM64 FFmpeg tools for extraction into the native library directory. The generated project in `gen/android` is disposable. Use separate checkouts for Android and desktop builds because the codec build writes to `vendor/runtime`.
 
-For a signed candidate, configure the Actions secrets `AETHER_KEYSTORE_BASE64` (base64 upload keystore), `AETHER_STORE_PASSWORD`, `AETHER_KEY_ALIAS` and `AETHER_KEY_PASSWORD`. Run **Android candidate** with **signed** enabled on a trusted revision. Retain the upload key for updates. Keep the FFmpeg source archive and notices with the distribution.
+For a signed candidate, configure the Actions secrets `AETHER_KEYSTORE_BASE64` (base64 upload keystore), `AETHER_STORE_PASSWORD`, `AETHER_KEY_ALIAS` and `AETHER_KEY_PASSWORD`. Once the workflow is on the default branch, choose **Run workflow**, select a trusted Android revision and enable **Sign with the Android upload key**. Retain the upload key for updates. Keep the FFmpeg source archive and notices with the distribution.
 
 ## Parity checks before release
 
