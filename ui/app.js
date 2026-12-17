@@ -100,8 +100,6 @@ const artObserver = new IntersectionObserver(entries => {
       img.decoding = 'async';
       img.src = src;
       target.append(img);
-      const stage = target.closest('.now');
-      if (stage) stage.style.setProperty('--now-art', `url("${src}")`);
     });
   }
 }, { rootMargin:'80px' });
@@ -411,9 +409,19 @@ async function render() {
   else html = await browsePage();
   if (pass !== revision) return;
   const lyricScroll = followLyrics ? 0 : $('#lyrics')?.scrollTop || 0;
+  const previousView = page.dataset.view;
+  const previousPanel = $('.segment [aria-pressed=true]',page)?.dataset.panel;
   page.innerHTML = html;
   if (lyricScroll && $('#lyrics')) $('#lyrics').scrollTop = lyricScroll;
   page.dataset.view = mini ? 'mini' : view;
+  if (!reducedMotion.matches) {
+    const entering = previousView !== page.dataset.view ? page :
+      previousPanel && previousPanel !== nowPanel && $('.now-panel',page);
+    if (entering) entering.animate(
+      [{ opacity: 0, transform: 'translateY(4px)' }, { opacity: 1, transform: 'none' }],
+      { duration: 200, easing: 'cubic-bezier(.2,.7,.3,1)' }
+    );
+  }
   observeArt(page);
   updateTransport();
 }
