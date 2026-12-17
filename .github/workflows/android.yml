@@ -18,7 +18,6 @@ jobs:
       run:
         shell: bash
     env:
-      NDK_VERSION: 28.2.13676358
       CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS: -C link-arg=-Wl,-z,max-page-size=16384
     steps:
       - uses: actions/checkout@v4
@@ -40,8 +39,12 @@ jobs:
           packages: platform-tools
       - name: Install toolchains
         run: |
-          sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;$NDK_VERSION" "cmake;3.22.1"
-          echo "NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" "cmake;3.22.1"
+          ndk="${ANDROID_NDK_LATEST_HOME:?Missing preinstalled Android NDK}"
+          "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android30-clang" --version
+          for name in NDK_HOME ANDROID_NDK ANDROID_NDK_HOME ANDROID_NDK_ROOT; do
+            echo "$name=$ndk" >> "$GITHUB_ENV"
+          done
           rustup toolchain install 1.95.0 --profile minimal
           rustup default 1.95.0
           rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android

@@ -14,7 +14,7 @@ Import music before importing an M3U or M3U8 playlist. Aether matches paths agai
 
 The [Android workflow](../.github/workflows/android.yml) builds a debug APK on pushes to `release/android`. Open **Actions → Build Android APK and AAB**, select the run, then download the **Aether-Android-arm64** artifact. Extract it to find the APK and `SHA256SUMS.txt`. Signed builds also include an AAB. The **Android-build-sources** artifact contains the FFmpeg source archive and Cargo lockfile. The workflow does not publish to a store.
 
-For a local Linux x64 build, follow the workflow's toolchain step for JDK 17, Node 22, Rust 1.95, Android SDK 36, NDK 28.2.13676358 and Tauri CLI 2.9.6. Export `ANDROID_HOME` and `NDK_HOME`, then from a clean checkout run the following.
+For a local Linux x64 build, use JDK 17, Node 22, Rust 1.95, Android SDK 36, CMake 3.22.1 and Tauri CLI 2.9.6. CI uses the Ubuntu runner's latest preinstalled NDK (`ANDROID_NDK_LATEST_HOME`). Export `ANDROID_HOME` and `NDK_HOME` pointing to your SDK and NDK directories, then from a clean checkout run the following.
 
 ```bash
 cargo install tauri-cli --version '=2.9.6' --locked
