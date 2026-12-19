@@ -1,0 +1,40 @@
+[package]
+name = "aether"
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.95"
+license = "MIT"
+
+[lib]
+path = "../src/lib.rs"
+
+[[test]]
+name = "core"
+path = "../tests/core.rs"
+
+[dependencies]
+anyhow = "1"
+cpal = "=0.15.3"
+notify = "=8.2.0"
+reqwest = { version = "=0.12.28", default-features = false, features = ["blocking", "rustls-tls"] }
+rtrb = "=0.3.2"
+rfd = "=0.15.4"
+rusqlite = { version = "=0.32.1", features = ["bundled", "backup"] }
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.149"
+souvlaki = { version = "=0.8.3", default-features = false, features = ["use_zbus"] }
+walkdir = "=2.5.0"
+
+gpui = "=0.2.2"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+raw-window-handle = "0.6"
+async-channel = "2"
+rand = "0.9"
+percent-encoding = "2"
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"] }
+
+tempfile = "=3.23.0"
+
+[profile.release]
+lto = "thin"
+strip = "symbols"

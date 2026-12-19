@@ -8,11 +8,11 @@ static LAST_SEARCH: Mutex<Option<Instant>> = Mutex::new(None);
 
 #[derive(Serialize)]
 pub struct Match {
-    title: String,
-    artist: String,
-    album: String,
-    year: String,
-    release: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub year: String,
+    pub release: String,
 }
 
 fn client(redirect: Policy) -> Result<Client, String> {
@@ -35,11 +35,11 @@ fn read(response: Response, limit: u64) -> Result<Vec<u8>, String> {
 
 #[derive(Serialize)]
 pub struct LyricMatch {
-    title: String,
-    artist: String,
-    album: String,
-    duration: f64,
-    lyrics: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub duration: f64,
+    pub lyrics: String,
 }
 
 fn lyric_match(item: &Value) -> Option<LyricMatch> {

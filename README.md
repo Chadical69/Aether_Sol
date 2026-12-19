@@ -1,5 +1,7 @@
 # Aether
 
+> **Windows GPUI preview** - Use the [native Windows build guide](gpui/README.md) and [GPUI workflow](.github/workflows/gpui-windows.yml) on this branch. The following documentation covers the original Tauri app.
+
 Aether is an offline-first desktop music player for local collections. Browse an artwork-led library, build playlists, and listen through a native Rust audio engine in a Tauri desktop app. The 1.0.0 source includes synchronized lyrics, a lyrics mini-player, fullscreen listening mode, equalizer, and optional Hi-Res audio output detection.
 
 ## Features

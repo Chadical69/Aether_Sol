@@ -1,0 +1,85 @@
+name: Aether GPUI Windows x64
+on:
+  push:
+    branches: [desktop/gpui-windows]
+  pull_request:
+    paths: ['gpui/**', 'src/**', 'tests/core.rs', 'ui/assets/**', 'scripts/build-ffmpeg.sh', '.github/workflows/gpui-windows.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gpui-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 120
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_BUILD_JOBS: '3'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Rust
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          rustup default 1.95.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: gpui -> target
+      - name: Resolve native dependencies
+        working-directory: gpui
+        run: |
+          if (!(Test-Path Cargo.lock)) { cargo generate-lockfile }
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $tree = cargo tree --locked --prefix none
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($tree -match '^(tauri|wry|webview2-com|tao) ') { throw 'WebView dependency in GPUI build' }
+      - uses: actions/cache@v4
+        id: codec
+        with:
+          path: |
+            vendor/runtime
+            dist/Aether-FFmpeg-*-Source.tar.xz
+          key: gpui-codec-x64-${{ hashFiles('scripts/build-ffmpeg.sh') }}
+      - uses: msys2/setup-msys2@v2
+        if: steps.codec.outputs.cache-hit != 'true'
+        with:
+          msystem: MINGW64
+          update: true
+          install: mingw-w64-x86_64-gcc mingw-w64-x86_64-nasm make curl tar xz coreutils perl
+      - name: Compile verified FFmpeg sources
+        if: steps.codec.outputs.cache-hit != 'true'
+        shell: msys2 {0}
+        run: bash scripts/build-ffmpeg.sh
+      - name: Run player, database and codec tests
+        working-directory: gpui
+        run: |
+          $env:AETHER_CODEC_DIR = (Resolve-Path ../vendor/runtime).Path
+          cargo test --locked --release
+      - name: Build native app
+        working-directory: gpui
+        run: cargo build --locked --release --bin aether
+      - name: Verify portable package
+        run: |
+          $package = New-Item -ItemType Directory -Path dist/Aether-GPUI
+          Copy-Item gpui/target/release/aether.exe "$package/Aether.exe"
+          Copy-Item vendor/runtime "$package/codec" -Recurse
+          Copy-Item LICENSE,gpui/README.md $package
+          $test = Start-Process "$package/Aether.exe" -ArgumentList '--smoke-test' -WorkingDirectory $package -WindowStyle Hidden -Wait -PassThru
+          if ($test.ExitCode -ne 0) { throw "Smoke test failed ($($test.ExitCode))" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Aether-GPUI-Windows-x64
+          path: dist/Aether-GPUI/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GPUI-lock-and-FFmpeg-source
+          path: |
+            gpui/Cargo.lock
+            dist/Aether-FFmpeg-*-Source.tar.xz
+          if-no-files-found: error
+          compression-level: 0

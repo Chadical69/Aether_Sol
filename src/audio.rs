@@ -11,12 +11,12 @@ pub struct Device { pub index: usize, pub name: String, pub rate: u32, pub depth
 
 #[derive(Serialize)]
 pub struct OutputChoice {
-    index: Option<usize>,
-    name: String,
-    rate: u32,
-    depth: u16,
-    rates: Vec<u32>,
-    hi_res: Option<u32>,
+    pub index: Option<usize>,
+    pub name: String,
+    pub rate: u32,
+    pub depth: u16,
+    pub rates: Vec<u32>,
+    pub hi_res: Option<u32>,
 }
 
 pub fn devices() -> Vec<OutputChoice> {
@@ -93,14 +93,14 @@ struct Frame { lr: [f32; 2], id: u64, sequence: u64, ms: u64 }
 
 #[derive(Serialize)]
 pub struct Status {
-    id: u64,
-    transition: u64,
-    position: f64,
-    paused: bool,
-    ended: bool,
-    error: Option<String>,
-    output: Option<Device>,
-    wave: Vec<f32>,
+    pub id: u64,
+    pub transition: u64,
+    pub position: f64,
+    pub paused: bool,
+    pub ended: bool,
+    pub error: Option<String>,
+    pub output: Option<Device>,
+    pub wave: Vec<f32>,
 }
 
 enum Request { Play(Arc<Shared>, Track, f64, Option<usize>, Option<u32>), Stop }
