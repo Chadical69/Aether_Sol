@@ -140,7 +140,9 @@ fn album_groups_separate_artists_and_artwork_overrides_persist() {
     assert_eq!(found.total,1);
     assert_eq!(found.tracks[0].path,item.path);
 
-    let artwork = decoder.decode_cover(Path::new("ui/assets/hero.jpg")).unwrap();
+    let cover = temp.path().join("hero.jpg");
+    std::fs::write(&cover, include_bytes!("../ui/assets/hero.jpg")).unwrap();
+    let artwork = decoder.decode_cover(&cover).unwrap();
     assert!(artwork.starts_with(b"\xff\xd8\xff"));
     database::set_artwork_override(&conn,newest.id,Some(&artwork)).unwrap();
     drop(conn);
