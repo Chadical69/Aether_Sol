@@ -487,6 +487,7 @@ fn window_mode(window: tauri::WebviewWindow, mini: bool, top: bool) -> Cmd<()> {
 #[tauri::command]
 fn top(window: tauri::WebviewWindow, value: bool) -> Cmd<()> { window.set_always_on_top(value).map_err(error) }
 
+#[cfg(not(target_os = "android"))]
 fn stage_files(app: &tauri::AppHandle, paths: impl IntoIterator<Item=PathBuf>) {
     let state = app.state::<App>();
     state.files.lock().unwrap().extend(paths.into_iter().filter(|p| p.is_file()).filter_map(|p| p.into_os_string().into_string().ok()));

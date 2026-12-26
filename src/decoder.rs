@@ -37,13 +37,15 @@ pub fn executable(name: &str) -> String {
 }
 
 pub fn command(path: &Path) -> Command {
-    let mut child = Command::new(path);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
+        let mut child = Command::new(path);
         child.creation_flags(0x08000000);
+        child
     }
-    child
+    #[cfg(not(windows))]
+    Command::new(path)
 }
 
 impl Decoder {
