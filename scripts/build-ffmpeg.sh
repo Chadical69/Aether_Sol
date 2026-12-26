@@ -36,6 +36,7 @@ case "$(uname -s)" in
 esac
 fi
 printf './configure %s\n' "${flags[*]}" | tee "$runtime/FFmpeg-build.txt"
+printf 'FFmpeg and FFprobe %s\nSource: https://ffmpeg.org/releases/%s\nSHA-256: %s\n' "$version" "$archive" "$actual" >> "$runtime/FFmpeg-build.txt"
 ./configure "${flags[@]}"
 make -j "$jobs" "ffmpeg$suffix" "ffprobe$suffix"
 for name in ffmpeg ffprobe; do

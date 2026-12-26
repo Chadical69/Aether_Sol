@@ -129,10 +129,14 @@ pub fn scan(conn: &mut rusqlite::Connection, decoder: &Decoder, root: &str) -> d
 pub enum Request { Refresh(Option<String>), Changed(Vec<PathBuf>) }
 
 pub fn start(db: PathBuf, decoder: Decoder, emit: impl Fn(String) + Send + 'static) -> mpsc::Sender<Request> {
+    start_with_status(db, decoder, move |message, _| emit(message))
+}
+
+pub fn start_with_status(db: PathBuf, decoder: Decoder, emit: impl Fn(String, &'static str) + Send + 'static) -> mpsc::Sender<Request> {
     let (tx, rx) = mpsc::channel();
     let events = tx.clone();
     std::thread::spawn(move || {
-        let mut conn = match database::connect(&db) { Ok(conn) => conn, Err(e) => { emit(e.to_string()); return; } };
+        let mut conn = match database::connect(&db) { Ok(conn) => conn, Err(e) => { emit(e.to_string(), "Scanner database unavailable"); return; } };
         let mut offline_changes = roots_changed_while_closed(&conn).unwrap_or_default();
         if let Ok(mut stmt) = conn.prepare("SELECT path FROM roots WHERE NOT EXISTS(SELECT 1 FROM directory_stamps WHERE root=roots.path)") {
             if let Ok(rows) = stmt.query_map([], |row| row.get::<_,String>(0)) {
@@ -145,7 +149,7 @@ pub fn start(db: PathBuf, decoder: Decoder, emit: impl Fn(String) + Send + 'stat
                     let _ = events.send(Request::Changed(event.paths));
                 }
             }
-        }).map_err(|e| emit(format!("Folder watching unavailable: {e}"))).ok();
+        }).map_err(|e| emit(format!("Folder watching unavailable: {e}"), "Folder watching unavailable")).ok();
         let mut watched = HashMap::new();
         loop {
             let current = roots(&conn).unwrap_or_default();
@@ -180,15 +184,15 @@ pub fn start(db: PathBuf, decoder: Decoder, emit: impl Fn(String) + Send + 'stat
             }
             for root in pending {
                 if !roots(&conn).unwrap_or_default().contains(&root) { continue; }
-                emit(format!("Scanning {root}"));
-                let message = match scan(&mut conn, &decoder, &root) {
-                    Ok((n, skipped)) => format!("{n} tracks indexed · {skipped} skipped"),
-                    Err(error) => error.to_string(),
+                emit(format!("Scanning {root}"), "Scan started");
+                let (message, status) = match scan(&mut conn, &decoder, &root) {
+                    Ok((n, skipped)) => (format!("{n} tracks indexed · {skipped} skipped"), "Scan completed"),
+                    Err(error) => (error.to_string(), "Scan failed"),
                 };
                 if !roots(&conn).unwrap_or_default().contains(&root) {
                     let _ = conn.execute("DELETE FROM tracks WHERE root=?", [&root]);
                 }
-                emit(message);
+                emit(message, status);
             }
         }
     });

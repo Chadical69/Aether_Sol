@@ -222,6 +222,13 @@ fn index_metadata_query_and_reconcile_folders() {
     assert_eq!(lyrics::read(&conn,&decoder,item).unwrap(),"Embedded lyrics");
     std::fs::write(media.with_extension("lrc"),"[00:01.00]Sidecar").unwrap();
     assert_eq!(lyrics::read(&conn,&decoder,item).unwrap(),"[00:01.00]Sidecar");
+    let original = std::fs::read(&media).unwrap();
+    lyrics::save(&conn,item.id,"[00:02.00]Saved").unwrap();
+    drop(conn);
+    let mut conn = database::open(&temp.path().join("library.db")).unwrap();
+    let restored = database::track(&conn,item.id).unwrap();
+    assert_eq!(lyrics::read(&conn,&decoder,&restored).unwrap(),"[00:02.00]Saved");
+    assert_eq!(std::fs::read(&media).unwrap(),original);
     assert_eq!(library::scan(&mut conn,&decoder,folder).unwrap(),(1,0));
     assert_eq!(database::query(&conn,"songs","","","title",0).unwrap().tracks[0].id,item.id);
     std::fs::rename(media,album.join("renamed.flac")).unwrap();

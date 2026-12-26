@@ -3,6 +3,11 @@ use rusqlite::{Connection, OptionalExtension};
 use serde_json::Value;
 use std::path::Path;
 
+pub fn save(conn: &Connection, id: i64, text: &str) -> Result<()> {
+    conn.execute("INSERT INTO lyric_overrides VALUES(?,?) ON CONFLICT(id) DO UPDATE SET text=excluded.text",rusqlite::params![id,text])?;
+    Ok(())
+}
+
 pub fn read(conn: &Connection, decoder: &Decoder, track: &Track) -> Result<String> {
     if let Some(text) = conn.query_row("SELECT text FROM lyric_overrides WHERE id=?", [track.id], |row| row.get(0)).optional()? {
         return Ok(text);

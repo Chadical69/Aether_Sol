@@ -30,7 +30,8 @@ struct App {
 type Cmd<T> = Result<T, String>;
 fn error(e: impl std::fmt::Display) -> String { e.to_string() }
 
-fn diagnostic(path: &Path, message: &str) {
+// Scanner details can contain personal paths. Only persist static status messages.
+fn diagnostic(path: &Path, message: &'static str) {
     use std::{fs::OpenOptions, io::Write, time::{SystemTime, UNIX_EPOCH}};
     if path.metadata().is_ok_and(|meta| meta.len() > 512_000) {
         let previous = path.with_extension("previous.log");
@@ -43,6 +44,23 @@ fn diagnostic(path: &Path, message: &str) {
         let _ = writeln!(file,"{seconds} {message}");
     }
 }
+
+#[test]
+fn scanner_database_error_logs_only_the_status() {
+    let temp = tempfile::tempdir().unwrap();
+    let log = temp.path().join("aether.log");
+    let db = temp.path().join("private-folder").join("missing.db");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _scan = library::start_with_status(db, Decoder::at(temp.path()), move |detail, status| {
+        diagnostic(&log,status);
+        tx.send(detail).unwrap();
+    });
+    let detail = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    assert!(!detail.is_empty());
+    let entry = std::fs::read_to_string(temp.path().join("aether.log")).unwrap();
+    assert_eq!(entry.trim().split_once(' ').unwrap().1,"Scanner database unavailable");
+}
+
 fn codec_dir(resource: &Path) -> PathBuf {
     let bundled = resource.join("codec");
     if bundled.join(executable("ffmpeg")).is_file() { return bundled; }
@@ -273,6 +291,16 @@ fn metadata_enabled(conn: &Connection) -> Cmd<()> {
     Ok(())
 }
 
+#[test]
+fn musicbrainz_requires_explicit_opt_in() {
+    let conn = database::open(Path::new(":memory:")).unwrap();
+    assert!(metadata_enabled(&conn).is_err());
+    for mode in ["off", "musicbrainz", "off"] {
+        database::put_setting(&conn,"preferences",&serde_json::json!({"metadata":mode})).unwrap();
+        assert_eq!(metadata_enabled(&conn).is_ok(),mode == "musicbrainz");
+    }
+}
+
 #[tauri::command]
 async fn find_metadata(app: State<'_, App>, id: i64) -> Cmd<Vec<metadata::Match>> {
     let db = app.db_path.clone();
@@ -328,8 +356,7 @@ async fn get_lyrics(app: State<'_, App>, id: i64) -> Cmd<String> {
 #[tauri::command]
 fn save_lyrics(app: State<App>, id: i64, text: String) -> Cmd<()> {
     if text.len() > 500_000 { return Err("Lyrics are limited to 500 KB".into()); }
-    app.db.lock().map_err(error)?.execute("INSERT INTO lyric_overrides VALUES(?,?) ON CONFLICT(id) DO UPDATE SET text=excluded.text",params![id,text]).map_err(error)?;
-    Ok(())
+    lyrics::save(&*app.db.lock().map_err(error)?,id,&text).map_err(error)
 }
 
 #[tauri::command]
@@ -504,8 +531,8 @@ pub fn main() {
             #[cfg(target_os = "android")]
             let decoder = Decoder::at(&PathBuf::from(std::env::var_os("AETHER_NATIVE_DIR").ok_or("Missing Android native library directory")?));
             let handle = app.handle().clone();
-            let scan = library::start(db_path.clone(),decoder.clone(),move |update| {
-                diagnostic(&log,&update);
+            let scan = library::start_with_status(db_path.clone(),decoder.clone(),move |update, status| {
+                diagnostic(&log,status);
                 let _ = handle.emit("scan-status",update);
             });
             let files = std::env::args_os().skip(1).map(PathBuf::from).filter(|p| p.is_file()).filter_map(|p| p.into_os_string().into_string().ok()).collect();
