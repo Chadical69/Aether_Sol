@@ -2,6 +2,38 @@ use aether::{audio, database, decoder::{command, Decoder}, dsp::{Effects, EqFilt
 use std::{io::Read, path::Path};
 
 #[test]
+fn session_checkpoints_restore_legacy_queues_and_reset_on_edit() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("library.db");
+    let mut db = database::open(&path).unwrap();
+    let legacy = serde_json::json!({"items":[5,5,1],"index":0,"position":0});
+    database::put_setting(&db,"session",&legacy).unwrap();
+    assert_eq!(database::session(&db).unwrap(),legacy);
+    database::save_session(&mut db,&serde_json::json!({"index":1,"position":7,"repeat":"one"})).unwrap();
+    drop(db);
+    let mut db = database::open(&path).unwrap();
+    assert_eq!(database::session(&db).unwrap(),serde_json::json!({"items":[5,5,1],"index":1,"position":7,"repeat":"one"}));
+    let empty = serde_json::json!({"items":[],"index":-1,"position":0});
+    database::save_session(&mut db,&empty).unwrap();
+    assert_eq!(database::session(&db).unwrap(),empty);
+}
+
+#[test]
+fn playlist_edits_preserve_duplicates_and_gaps() {
+    let mut db = rusqlite::Connection::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE playlists(id INTEGER PRIMARY KEY,rule TEXT);
+        INSERT INTO playlists VALUES(1,NULL);
+        CREATE TABLE playlist_tracks(playlist INTEGER,position INTEGER,track INTEGER,PRIMARY KEY(playlist,position));
+        INSERT INTO playlist_tracks VALUES(1,0,1),(1,2,2),(1,5,1),(1,7,4);").unwrap();
+    playlist::move_or_remove(&mut db,1,1,Some(3)).unwrap();
+    assert_eq!(playlist::ids(&db,1).unwrap(),[1,1,4,2]);
+    playlist::move_or_remove(&mut db,1,2,Some(0)).unwrap();
+    playlist::move_or_remove(&mut db,1,1,None).unwrap();
+    assert!(playlist::move_or_remove(&mut db,1,0,Some(3)).is_err());
+    assert_eq!(playlist::ids(&db,1).unwrap(),[4,1,2]);
+}
+
+#[test]
 fn android_playlist_matches_unique_paths_in_order() {
     let db = rusqlite::Connection::open_in_memory().unwrap();
     db.execute_batch("CREATE TABLE tracks (id INTEGER, path TEXT);
@@ -251,6 +283,16 @@ fn playlists_settings_and_tag_edits_persist() {
     let other = temp.path().join("two.flac");
     std::fs::copy(&file,&other).unwrap();
     let second = library::import(&conn,&decoder,&other,"").unwrap();
+    let batch = database::queue_tracks(&conn,&[first,second,first,-1]).unwrap();
+    assert_eq!(batch.len(),2);
+    assert!(database::queue_tracks(&conn,&[first;151]).is_err());
+    conn.execute("INSERT INTO favorites SELECT id FROM tracks",[]).unwrap();
+    conn.execute("INSERT INTO history SELECT id,1 FROM tracks",[]).unwrap();
+    let artists = database::page(&conn,"favorites","","","recent",0,true).unwrap();
+    assert_eq!(artists.tracks.len(),1);
+    assert_eq!(artists.tracks[0].id,second);
+    assert_eq!(database::query(&conn,"favorites","","","recent",0).unwrap().total,2);
+    assert_eq!(database::ids(&conn,"history","","","recent").unwrap(),[first,second]);
     assert_eq!(database::query(&conn,"duplicates","","","title",0).unwrap().total,2);
     let list = playlist::create(&conn,"Desk mixes",None).unwrap();
     playlist::append(&conn,list,first).unwrap();

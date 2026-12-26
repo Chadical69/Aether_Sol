@@ -1,5 +1,6 @@
 import { icon, fillIcons } from './icons.js';
 import { Queue } from './queue.js';
+import { artworkLoader, listThumbnail } from './artwork.js';
 import { coverColor, draw, glowLevel } from './visualizer.js';
 import { activeLyric, lyricParts, lyricProgress, lyricScrollProgress, parseLyrics } from './lyrics.js';
 import { bands, parseAutoEqIndex, parseEqualizer } from './equalizer.js';
@@ -47,9 +48,7 @@ let current = { view:'home', filter:'', offset:0 }, nav = [current], navIndex = 
 let recentRows = [], rowSource = { view:'songs',filter:'',text:'',sort:'recent' }, sort = 'recent';
 let saveTimer, searchTimer, toastTimer, lastSaved = 0, lastError = '';
 let mediaFingerprint = '';
-const artCache = new Map(), tracks = new Map();
-const artRequests = [];
-let activeArtRequests = 0;
+const tracks = new Map();
 const page = $('#main');
 
 function toast(message) {
@@ -75,51 +74,38 @@ function art(id, glyph = 'music') {
   return `<span class="art"${id ? attr('art',id) : ''}>${icon(glyph)}</span>`;
 }
 
-function loadQueuedArtwork() {
-  while (activeArtRequests < 3 && artRequests.length) {
-    const {id,resolve} = artRequests.shift();
-    activeArtRequests++;
-    invoke('art',{id}).then(resolve,() => resolve(null)).finally(() => {
-      activeArtRequests--;
-      loadQueuedArtwork();
-    });
-  }
-}
-
-function loadArt(id) {
-  if (!artCache.has(id)) {
-    if (artCache.size >= 48) artCache.delete(artCache.keys().next().value);
-    artCache.set(id, new Promise(resolve => artRequests.push({id,resolve})));
-    loadQueuedArtwork();
-  }
-  return artCache.get(id);
-}
+const artCache = artworkLoader(async key => {
+  const small = key.startsWith('row:');
+  const src = await invoke('art',{id:Number(small ? key.slice(4) : key)});
+  return small ? listThumbnail(src) : src;
+},displayArt);
 const artObserver = new IntersectionObserver(entries => {
   for (const {target, isIntersecting} of entries) {
-    if (!isIntersecting) continue;
-    artObserver.unobserve(target);
-    const id = Number(target.dataset.art);
-    const artwork = loadArt(id);
-    artwork.then(src => {
-      if (!src || !target.isConnected || Number(target.dataset.art) !== id || artCache.get(id) !== artwork || target.querySelector('img')) return;
-      const img = document.createElement('img');
-      img.alt = '';
-      img.decoding = 'async';
-      const stage = target.closest('.listening');
-      if (stage) img.onload = () => {
-        if (!img.isConnected) return;
-        const canvas = document.createElement('canvas');
-        canvas.width = canvas.height = 12;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return;
-        ctx.drawImage(img,0,0,12,12);
-        stage.style.setProperty('--cover-color',coverColor(ctx.getImageData(0,0,12,12).data));
-      };
-      img.src = src;
-      target.append(img);
-    });
+    const id = target.dataset.art;
+    const key = target.closest('.track-row, .queue-preview') ? 'row:'+id : id;
+    if (isIntersecting && target.isConnected) artCache.load(key,target);
+    else artCache.leave(key,target);
   }
 }, { rootMargin:'80px' });
+function displayArt(target,key,src) {
+  artObserver.unobserve(target);
+  if (!src || !target.isConnected || target.dataset.art !== key.replace(/^row:/,'') || target.querySelector('img')) return;
+  const img = document.createElement('img');
+  img.alt = '';
+  img.decoding = 'async';
+  const stage = target.closest('.listening');
+  if (stage) img.onload = () => {
+    if (!img.isConnected) return;
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 12;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.drawImage(img,0,0,12,12);
+    stage.style.setProperty('--cover-color',coverColor(ctx.getImageData(0,0,12,12).data));
+  };
+  img.src = src;
+  target.append(img);
+}
 function observeArt(node) { $$('[data-art]',node).forEach(el => artObserver.observe(el)); }
 
 function sidebar() {
@@ -152,8 +138,8 @@ function stepNav(direction) {
   page.scrollTop = 0;
   return render();
 }
-async function lookup(view, filter = '', text = '', offset = 0, order = sort) {
-  const data = await invoke('browse',{view, filter, text, offset, sort:order});
+async function lookup(view, filter = '', text = '', offset = 0, order = sort, preview = false) {
+  const data = await invoke('browse',{view, filter, text, offset, sort:order, preview});
   data.tracks.forEach(setTrack);
   return data;
 }
@@ -190,19 +176,18 @@ function pager(offset, total) {
 
 async function home() {
   const [newest, history, albums, liked] = await Promise.all([
-    lookup('songs','','',0,'recent'), lookup('history'), invoke('groups',{view:'recent_albums',limit:4,offset:0}), lookup('favorites')
+    lookup('songs','','',0,'recent',true), lookup('history','','',0,sort,true),
+    invoke('groups',{view:'recent_albums',limit:4,offset:0}), lookup('favorites','','',0,sort,true)
   ]);
   recentRows = newest.tracks;
   rowSource = { view:'songs',filter:'',text:'',sort:'recent' };
   const featured = albums.filter(group => group.name).map(group => card(group.name, fallback(group.subtitle,`${group.count} tracks`),group.id,'data-action="open-group"',attr('view','albums') + attr('group',group.key ?? group.name) + attr('group-title',group.name),'album'));
-  const artists = new Map();
-  for (const item of liked.tracks) if (item.artist && !artists.has(item.artist)) artists.set(item.artist,item);
   const choose = button('Add a folder','folders','folder','solid');
   const open = button('Open files','files','music');
   const hero = `<section class="hero"><h1>Your music library</h1><p>${newest.total ? `${newest.total.toLocaleString()} ${newest.total === 1 ? 'track' : 'tracks'} in your collection` : 'Add your music to listen offline'}</p><div class="toolbar">${newest.total ? button('Play library','play-library','play','solid') : choose}${open}</div></section>`;
   const recent = newest.tracks.slice(0,4).map(item => card(item.title,fallback(item.artist,'Unknown artist'),item.id,'data-action="play-row"',attr('id',item.id),'music'));
   const previous = history.tracks.slice(0,4).map(item => card(item.title,fallback(item.artist,'Unknown artist'),item.id,'data-action="play-row"',attr('id',item.id),'history'));
-  const artistCards = [...artists.values()].slice(0,4).map(item => card(item.artist,fallback(item.album,'Favorite artist'),item.id,'data-action="open-group"',attr('view','artists')+attr('group',item.artist),'artists'));
+  const artistCards = liked.tracks.map(item => card(item.artist,fallback(item.album,'Favorite artist'),item.id,'data-action="open-group"',attr('view','artists')+attr('group',item.artist),'artists'));
   const playlistCards = playlists.slice(0,4).map(item => card(item.name,item.rule ? 'Smart playlist' : `${item.count} tracks`,0,'data-view="playlist"',attr('filter',item.id),'playlist'));
   const shortcuts = [
     ['songs','All songs','Browse your tracks'],
@@ -264,19 +249,37 @@ function playlistPage() {
     (playlists.length ? cards(playlists.map(item => card(item.name,item.rule ? 'Smart playlist' : `${item.count} tracks`,0,'data-view="playlist"',attr('filter',item.id),'playlist'))) :
     empty('No playlists yet','Create a playlist or import an M3U file.','playlist'));
 }
+async function queueTracks(ids) {
+  const page = new Map(ids.map(id => [id,tracks.get(id)]));
+  const missing = [...page.keys()].filter(id => !page.get(id));
+  if (missing.length) {
+    const found = await invoke('get_tracks',{ids:missing});
+    for (const item of found) page.set(item.id,setTrack(item));
+  }
+  return ids.map(id => page.get(id));
+}
 async function queueRows() {
-  const offset = current.offset;
-  const ids = queue.items.slice(offset,offset+150);
-  const valid = await Promise.all(ids.map(id => getTrack(id).catch(() => null)));
-  if (valid.some(item => !item)) return valid.map((item,i) => item || {id:ids[i],title:'Unavailable track',artist:'',album:'',duration:0});
-  return valid;
+  const ids = queue.items.slice(current.offset,current.offset+150);
+  const items = await queueTracks(ids);
+  return items.map((item,i) => item || {id:ids[i],title:'Unavailable track',artist:'',album:'',duration:0});
 }
 async function queuePage() {
   return head('Queue',`${queue.items.length} tracks · Drag the album column to reorder`,button('Clear queue','clear-queue','close')) +
     rows(await queueRows(),'queue',current.offset) + pager(current.offset,queue.items.length);
 }
+let pendingLyrics;
 function lyricDisplay() {
-  if (loadingLyrics) return '<p class="muted">Loading lyrics...</p>';
+  if (loadingLyrics) {
+    if (pendingLyrics !== lyricRequest) {
+      const id = track.id, request = lyricRequest;
+      pendingLyrics = request;
+      run(() => fetchLyrics(id,request));
+    }
+    return '<p class="muted">Loading lyrics...</p>';
+  }
+  if (!timed) {
+    timed = parseLyrics(lyricText).map((line,i,lines) => ({...line,parts:lyricParts(line,lines[i+1],track?.duration)}));
+  }
   let content = '<p class="muted">No lyrics for this track.</p>';
   if (timed.length) {
     content = timed.map((line,i) => {
@@ -299,7 +302,7 @@ function lyricDisplay() {
 }
 function loadLyrics(text) {
   lyricText = text;
-  timed = parseLyrics(text).map((line,i,lines) => ({...line,parts:lyricParts(line,lines[i+1],track?.duration)}));
+  timed = null;
 }
 
 let scrollFrame;
@@ -324,7 +327,7 @@ window.addEventListener('resize',() => syncLyrics(false,true));
 
 function syncLyrics(animate = false, recenter = false) {
   const panel = $('#lyrics[data-timed]');
-  if (!panel) return;
+  if (!panel || !timed) return;
   const index = activeLyric(timed,position);
   const line = panel.children[index] ?? null;
   const previous = panel.querySelector('[aria-current="true"]');
@@ -362,10 +365,10 @@ async function nowPage() {
   const item = track;
   const controls = [['lyrics','Lyrics'],['queue','Queue'],['info','Track information']].map(([id,label]) =>
     `<button data-action="now-panel" data-panel="${id}" aria-pressed="${nowPanel === id}">${label}</button>`).join('');
-  let details = `<div id="lyrics-tab">${lyricDisplay()}</div>`;
+  let details = nowPanel === 'lyrics' ? `<div id="lyrics-tab">${lyricDisplay()}</div>` : '';
   if (nowPanel === 'queue') {
     const ids = queue.items.slice(queue.index+1,queue.index+8);
-    const next = await Promise.all(ids.map(id => getTrack(id).catch(() => null)));
+    const next = await queueTracks(ids);
     details = '<div class="up-next">' + (next.map((entry,i) => entry ? `<button class="queue-preview" data-action="queue-play" data-index="${queue.index+i+1}">${art(entry.id)}<span><strong>${esc(entry.title)}</strong><small>${esc(fallback(entry.artist,'Unknown artist'))}</small></span><time>${time(entry.duration)}</time></button>` : '').join('') || '<p class="muted">No upcoming tracks.</p>') + '</div>' + link('Open queue','queue');
   }
   if (nowPanel === 'info') details = `<dl class="track-info"><dt>Album</dt><dd>${esc(fallback(item.album,'Unknown album'))}</dd>${[['Album artist',item.album_artist],['Year',item.year],['Genre',item.genre],['File',item.path]].filter(([,value]) => value).map(([label,value]) => `<dt>${label}</dt><dd>${esc(value)}</dd>`).join('')}</dl><div class="toolbar">${button('Edit tags','edit-tags','more','soft',attr('id',item.id))}${button('Replace artwork','change-art','album','soft',attr('id',item.id))}</div>`;
@@ -533,12 +536,14 @@ function paintRange(input) {
 function paintPosition(value) {
   const seek = $('#seek');
   const length = track?.duration || 0;
-  seek.max = length || 1;
+  if (seek.max !== String(length || 1)) seek.max = length || 1;
   seek.value = Math.min(value,length || 1);
-  $('#elapsed').textContent = time(value);
-  const remaining = length ? '−' + time(Math.max(0,length - value)) : '0:00';
-  $('#duration').textContent = remaining;
-  seek.setAttribute('aria-valuetext', time(value) + ' elapsed, ' + time(Math.max(0,length - value)) + ' remaining');
+  const elapsed = time(value), left = time(Math.max(0,length - value));
+  const remaining = length ? '−' + left : '0:00';
+  const label = elapsed + ' elapsed, ' + left + ' remaining';
+  if ($('#elapsed').textContent !== elapsed) $('#elapsed').textContent = elapsed;
+  if ($('#duration').textContent !== remaining) $('#duration').textContent = remaining;
+  if (seek.getAttribute('aria-valuetext') !== label) seek.setAttribute('aria-valuetext',label);
   paintRange(seek);
 }
 
@@ -598,9 +603,16 @@ function syncMedia(force = false) {
   invoke('media_state',{info:refreshTags ? track : null,playing,running,position}).catch(() => {});
 }
 
+let savedRevision, saving = Promise.resolve();
 function saveSession() {
   lastSaved = Date.now();
-  return invoke('settings',{key:'session',value:{...queue.state(),position,id:track?.id || null}});
+  // Serialize edits and checkpoints so a delayed write cannot replace a newer queue.
+  saving = saving.catch(() => {}).then(async () => {
+    const revision = queue.revision;
+    await invoke('settings',{key:'session',value:{...queue.state(savedRevision),position,id:track?.id || null}});
+    savedRevision = revision;
+  });
+  return saving;
 }
 function scheduleSave() {
   clearTimeout(saveTimer);
@@ -625,7 +637,7 @@ async function refreshQueue() {
 }
 
 async function trackChanged(item, record = true) {
-  const request = ++lyricRequest;
+  lyricRequest++;
   track = item;
   followLyrics = true;
   loadingLyrics = true;
@@ -638,18 +650,20 @@ async function trackChanged(item, record = true) {
   if ('mediaSession' in navigator && typeof MediaMetadata !== 'undefined') {
     navigator.mediaSession.metadata = new MediaMetadata({title:item.title,artist:item.artist,album:item.album});
   }
-  const id = item.id;
-  invoke('get_lyrics',{id}).catch(() => '').then(value => {
-    if (track?.id !== id || request !== lyricRequest) return;
-    loadingLyrics = false;
-    loadLyrics(value);
-    const tab = $('#lyrics-tab');
-    if (tab) {
-      tab.innerHTML = lyricDisplay();
-      syncLyrics(false,true);
-    }
-  }).catch(report);
   if (immersive || mini || current.view === 'now' || current.view === 'queue') await render();
+}
+
+async function fetchLyrics(id,request) {
+  if (track?.id !== id || request !== lyricRequest) return;
+  const value = await invoke('get_lyrics',{id}).catch(() => '');
+  if (track?.id !== id || request !== lyricRequest) return;
+  loadingLyrics = false;
+  loadLyrics(value);
+  const tab = $('#lyrics-tab');
+  if (tab) {
+    tab.innerHTML = lyricDisplay();
+    syncLyrics(false,true);
+  }
 }
 
 async function openIndex(index, at = 0, startPaused = false, record = true) {
@@ -725,7 +739,7 @@ async function poll() {
   try {
     const glow = immersive && !reducedMotion.matches && $('.listening');
     const visualize = Boolean(glow || $('#visual')) && playing && !document.hidden;
-    const status = await invoke('playback',{visualize});
+    const status = await invoke('playback',{visualize,glow:Boolean(glow)});
     if (sequence !== transportRevision) return;
     const device = $('#output-detail');
     if (device && status.output) device.textContent = `Playing through ${status.output.name} · ${status.output.rate/1000} kHz · ${status.output.depth} bit · ${status.output.channels} channels`;
@@ -838,9 +852,14 @@ async function trackActions(id,index) {
   }
 }
 function refreshArtwork(id) {
-  artCache.delete(id);
+  artCache.forget('row:'+id);
+  artCache.forget(String(id));
   const barArt = $('#bar-art');
-  if (Number(barArt.dataset.art) === id) { barArt.querySelector('img')?.remove(); artObserver.observe(barArt); }
+  if (Number(barArt.dataset.art) === id) {
+    barArt.querySelector('img')?.remove();
+    artObserver.unobserve(barArt);
+    artObserver.observe(barArt);
+  }
 }
 
 async function lookupMetadata(item) {
@@ -1037,7 +1056,7 @@ const actions = {
     if (form) await saveLyrics(id,form.get('text'));
   },
   'follow-lyrics': () => setLyricFollow(!followLyrics),
-  'seek-lyric': node => seekTo(timed[Number(node.dataset.index)]?.at),
+  'seek-lyric': node => seekTo(timed?.[Number(node.dataset.index)]?.at),
   'import-eq': () => $('#eq-file').click(),
   'browse-autoeq': browseAutoEq,
   'download-eq': async () => {
@@ -1309,10 +1328,18 @@ async function start() {
     const restored = await getTrack(queue.current).catch(() => null);
     if (restored) await trackChanged(restored,false);
   }
+  let scanRefresh;
   await listen('scan-status',({payload}) => {
     scanStatus = payload;
     toast(scanStatus);
-    if (!payload.startsWith('Scanning ')) { artCache.clear(); run(render); }
+    if (!payload.startsWith('Scanning ') && !scanRefresh) {
+      scanRefresh = setTimeout(() => {
+        scanRefresh = null;
+        artCache.clear();
+        if (track && !$('#bar-art img')) refreshArtwork(track.id);
+        run(render);
+      },150);
+    }
   });
   await listen('files-arrived',() => run(async () => importFiles(await invoke('pending_files'),true)));
   await listen('transport-shortcut',({payload}) => { if (actions[payload]) run(actions[payload]); });

@@ -29,6 +29,9 @@ pub fn open(path: &Path) -> Result<Connection> {
             title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL, genre TEXT NOT NULL, folder TEXT NOT NULL,
             stamp TEXT NOT NULL, bytes INTEGER NOT NULL, added INTEGER NOT NULL DEFAULT(unixepoch()), data TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS tracks_root ON tracks(root);
+        CREATE INDEX IF NOT EXISTS tracks_recent ON tracks(added DESC,id DESC);
+        CREATE INDEX IF NOT EXISTS tracks_album_group ON tracks(album COLLATE NOCASE,
+            COALESCE(NULLIF(json_extract(data,'$.album_artist'),''),artist) COLLATE NOCASE,added);
         CREATE INDEX IF NOT EXISTS tracks_album ON tracks(album COLLATE NOCASE);
         CREATE INDEX IF NOT EXISTS tracks_artist ON tracks(artist COLLATE NOCASE);
         CREATE INDEX IF NOT EXISTS tracks_genre ON tracks(genre COLLATE NOCASE);
@@ -71,7 +74,7 @@ pub fn store(conn: &Connection, track: &Track, root: &str, stamp: &str, bytes: u
     Ok(())
 }
 
-fn decode(id: i64, data: &str) -> Result<Track> {
+pub(crate) fn decode(id: i64, data: &str) -> Result<Track> {
     let mut track: Track = serde_json::from_str(data)?;
     track.id = id;
     Ok(track)
@@ -82,6 +85,17 @@ pub fn track(conn: &Connection, id: i64) -> Result<Track> {
     decode(id, &data)
 }
 
+pub fn queue_tracks(conn: &Connection, ids: &[i64]) -> Result<Vec<Track>> {
+    if ids.len() > 150 { return Err("Queue page exceeds 150 tracks".into()); }
+    let mut stmt = conn.prepare("SELECT id,data FROM tracks WHERE id IN (SELECT value FROM json_each(?))")?;
+    let mut rows = stmt.query([serde_json::to_string(ids)?])?;
+    let mut tracks = Vec::new();
+    while let Some(row) = rows.next()? {
+        if let Ok(item) = decode(row.get(0)?, &row.get::<_,String>(1)?) { tracks.push(item); }
+    }
+    Ok(tracks)
+}
+
 pub fn phrase(value: &str) -> String {
     value.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).take(16)
         .map(|word| format!("\"{word}\"*")).collect::<Vec<_>>().join(" AND ")
@@ -90,7 +104,11 @@ pub fn phrase(value: &str) -> String {
 const ALBUM_ARTIST: &str = "COALESCE(NULLIF(json_extract(t.data,'$.album_artist'),''),t.artist)";
 
 fn selection(view: &str, filter: &str, text: &str, sort: &str) -> (String, Vec<String>, &'static str) {
-    let mut from = "FROM tracks t WHERE 1=1".to_owned();
+    let mut from = match view {
+        "history" => "FROM history h JOIN tracks t ON t.id=h.id WHERE 1=1",
+        "favorites" => "FROM favorites f JOIN tracks t ON t.id=f.id WHERE 1=1",
+        _ => "FROM tracks t WHERE 1=1",
+    }.to_owned();
     let mut args = Vec::new();
     let term = phrase(text);
     if !term.is_empty() {
@@ -102,8 +120,6 @@ fn selection(view: &str, filter: &str, text: &str, sort: &str) -> (String, Vec<S
         "artists" => " AND t.artist=? COLLATE NOCASE",
         "genres" => " AND t.genre=? COLLATE NOCASE",
         "folders" => " AND t.folder=? COLLATE NOCASE",
-        "favorites" => " AND EXISTS(SELECT 1 FROM favorites f WHERE f.id=t.id)",
-        "history" => " AND EXISTS(SELECT 1 FROM history h WHERE h.id=t.id)",
         "playlist" => " AND EXISTS(SELECT 1 FROM playlist_tracks p WHERE p.playlist=CAST(? AS INTEGER) AND p.track=t.id)",
         "duplicates" => " AND EXISTS(SELECT 1 FROM tracks d WHERE d.id<>t.id AND d.bytes=t.bytes AND d.title=t.title COLLATE NOCASE AND d.artist=t.artist COLLATE NOCASE)",
         _ => "",
@@ -121,7 +137,7 @@ fn selection(view: &str, filter: &str, text: &str, sort: &str) -> (String, Vec<S
         args.push(filter.to_owned());
     }
     let order = match (view, sort) {
-        ("history", _) => "(SELECT played FROM history h WHERE h.id=t.id) DESC",
+        ("history", _) => "h.played DESC",
         (_, "title") => "t.title COLLATE NOCASE",
         (_, "artist") => "t.artist COLLATE NOCASE,t.album COLLATE NOCASE,t.title COLLATE NOCASE",
         (_, "album") => "t.album COLLATE NOCASE,json_extract(t.data,'$.disc'),json_extract(t.data,'$.track'),t.title COLLATE NOCASE",
@@ -139,14 +155,25 @@ pub fn ids(conn: &Connection, view: &str, filter: &str, text: &str, sort: &str) 
 }
 
 pub fn query(conn: &Connection, view: &str, filter: &str, text: &str, sort: &str, offset: u32) -> Result<Search> {
+    page(conn,view,filter,text,sort,offset,false)
+}
+
+pub fn page(conn: &Connection, view: &str, filter: &str, text: &str, sort: &str, offset: u32, preview: bool) -> Result<Search> {
     let (from,args,order) = selection(view,filter,text,sort);
-    let total = conn.query_row(&format!("SELECT count(*) {from}"), rusqlite::params_from_iter(&args), |r| r.get(0))?;
-    let mut stmt = conn.prepare(&format!("SELECT t.id,t.data {from} ORDER BY {order},t.id LIMIT 150 OFFSET {offset}"))?;
+    let total = if preview && view != "songs" { 0 } else {
+        conn.query_row(&format!("SELECT count(*) {from}"), rusqlite::params_from_iter(&args), |r| r.get(0))?
+    };
+    let limit = if preview && view != "favorites" { 4 } else { 150 };
+    let mut stmt = conn.prepare(&format!("SELECT t.id,t.data {from} ORDER BY {order},t.id LIMIT {limit} OFFSET {offset}"))?;
     let rows = stmt.query_map(rusqlite::params_from_iter(&args), |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
-    let mut tracks = Vec::new();
+    let mut tracks: Vec<Track> = Vec::new();
     for row in rows {
         let (id, data) = row?;
-        tracks.push(decode(id, &data)?);
+        let item = decode(id, &data)?;
+        if preview && view == "favorites" &&
+            (item.artist.is_empty() || tracks.iter().any(|t| t.artist == item.artist)) { continue; }
+        tracks.push(item);
+        if preview && tracks.len() == 4 { break; }
     }
     Ok(Search { tracks, total })
 }
@@ -194,6 +221,26 @@ pub fn setting(conn: &Connection, key: &str) -> Result<serde_json::Value> {
 
 pub fn put_setting(conn: &Connection, key: &str, value: &serde_json::Value) -> Result<()> {
     conn.execute("INSERT INTO kv(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![key,serde_json::to_string(value)?])?;
+    Ok(())
+}
+
+pub fn session(conn: &Connection) -> Result<serde_json::Value> {
+    let mut state = setting(conn,"session")?;
+    if let (Some(state), serde_json::Value::Object(cursor)) = (state.as_object_mut(),setting(conn,"checkpoint")?) {
+        for key in ["index","shuffle","repeat","position","id"] {
+            if let Some(value) = cursor.get(key) { state.insert(key.to_owned(),value.clone()); }
+        }
+    }
+    Ok(state)
+}
+
+pub fn save_session(conn: &mut Connection, value: &serde_json::Value) -> Result<()> {
+    if value.get("items").is_none() { return put_setting(conn,"checkpoint",value); }
+    // A checkpoint belongs only to the queue snapshot that preceded it.
+    let tx = conn.transaction()?;
+    put_setting(&tx,"session",value)?;
+    tx.execute("DELETE FROM kv WHERE key='checkpoint'",[])?;
+    tx.commit()?;
     Ok(())
 }
 

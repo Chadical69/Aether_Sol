@@ -1,6 +1,7 @@
 export class Queue {
   constructor(state = {}) {
     this.items = Array.isArray(state.items) ? state.items.filter(Number.isSafeInteger) : [];
+    this.revision = 0;
     this.index = Number.isInteger(state.index) && state.index >= 0 && state.index < this.items.length ? state.index : -1;
     this.shuffle = Boolean(state.shuffle);
     this.repeat = ['off', 'all', 'one'].includes(state.repeat) ? state.repeat : 'off';
@@ -10,12 +11,14 @@ export class Queue {
   get current() { return this.items[this.index]; }
 
   set(ids, index) {
+    this.revision++;
     this.items = [...ids];
     this.index = index;
     this.order = null;
   }
 
   add(id, next = false) {
+    this.revision++;
     if (next) this.items.splice(this.index + 1, 0, id);
     else this.items.push(id);
     this.order = null;
@@ -26,6 +29,7 @@ export class Queue {
   }
 
   remove(index) {
+    this.revision++;
     this.items.splice(index, 1);
     if (index < this.index) this.index--;
     if (this.index >= this.items.length) this.index = this.items.length - 1;
@@ -34,6 +38,7 @@ export class Queue {
 
   move(from, to) {
     if (from === to || from < 0 || to < 0 || from >= this.items.length || to >= this.items.length) return;
+    this.revision++;
     const [item] = this.items.splice(from, 1);
     this.items.splice(to, 0, item);
     if (this.index === from) this.index = to;
@@ -65,6 +70,10 @@ export class Queue {
     if (seen >= 0) this.order.splice(seen, 1);
   }
 
-  state() { return { items: this.items, index: this.index, shuffle: this.shuffle, repeat: this.repeat }; }
+  state(savedRevision) {
+    const state = { index: this.index, shuffle: this.shuffle, repeat: this.repeat };
+    if (this.revision !== savedRevision) state.items = this.items;
+    return state;
+  }
 }
 

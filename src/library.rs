@@ -104,21 +104,32 @@ pub fn scan(conn: &mut rusqlite::Connection, decoder: &Decoder, root: &str) -> d
     let tx = conn.transaction()?;
     if tx.query_row("SELECT 1 FROM roots WHERE path=?", [root], |_| Ok(())).optional()?.is_some() {
         tx.execute("DELETE FROM directory_stamps WHERE root=?", [root])?;
+        let mut insert = tx.prepare("INSERT INTO directory_stamps VALUES(?,?,?)")?;
         for (path,stamp) in directory_stamps {
-            tx.execute("INSERT INTO directory_stamps VALUES(?,?,?)",params![root,path,stamp])?;
+            insert.execute(params![root,path,stamp])?;
         }
     }
-    let ids = {
-        let mut stmt = tx.prepare("SELECT id,path FROM tracks WHERE root=?")?;
-        let rows = stmt.query_map([root], |r| Ok((r.get::<_, i64>(0)?,r.get::<_, String>(1)?)))?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()?
-    };
-    if complete {
-        for (id, _) in ids.into_iter().filter(|(id, _)| !seen.contains(id)) { tx.execute("DELETE FROM tracks WHERE id=?", [id])?; }
-    } else {
-        for (id, path) in ids.into_iter().filter(|(id, _)| !seen.contains(id)) {
-            if Path::new(&path).metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
-                tx.execute("DELETE FROM tracks WHERE id=?", [id])?;
+    {
+        let mut query = tx.prepare("SELECT id FROM tracks WHERE root=? AND id>? ORDER BY id LIMIT 1024")?;
+        let mut path = tx.prepare("SELECT path FROM tracks WHERE id=?")?;
+        let mut delete = tx.prepare("DELETE FROM tracks WHERE id=?")?;
+        let mut last = i64::MIN;
+        loop {
+            let mut rows = query.query(params![root,last])?;
+            let mut missing = Vec::new();
+            let previous = last;
+            while let Some(row) = rows.next()? {
+                last = row.get(0)?;
+                if !seen.contains(&last) { missing.push(last); }
+            }
+            if last == previous { break; }
+            drop(rows);
+            for id in missing {
+                if !complete {
+                    let file: String = path.query_row([id],|r| r.get(0))?;
+                    if !Path::new(&file).metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) { continue; }
+                }
+                delete.execute([id])?;
             }
         }
     }

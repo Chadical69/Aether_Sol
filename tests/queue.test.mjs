@@ -2,6 +2,21 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Queue } from '../ui/queue.js';
 
+test('position and mode checkpoints omit IDs until the queue changes', () => {
+  const queue = new Queue({items:[1,1,2],index:0});
+  let saved = queue.revision;
+  queue.select(1);
+  queue.repeat = 'one';
+  queue.shuffle = true;
+  assert.deepEqual(queue.state(saved),{index:1,repeat:'one',shuffle:true});
+  for (const edit of [()=>queue.add(4),()=>queue.move(0,2),()=>queue.remove(1),()=>queue.set([],-1)]) {
+    edit();
+    assert.deepEqual(queue.state(saved).items,queue.items);
+    saved = queue.revision;
+    assert.ok(!('items' in queue.state(saved)));
+  }
+});
+
 test('play next and append preserve the current selection', () => {
   const queue = new Queue();
   queue.set([1, 2, 3], 1);

@@ -172,12 +172,20 @@ impl Engine {
     }
     pub fn next(&self, track: Option<Track>) { self.current.lock().unwrap().control.lock().unwrap().next = track; }
     pub fn status(&self, visualize: bool) -> Status {
+        self.display_status(visualize,false)
+    }
+    pub fn display_status(&self, visualize: bool, glow_only: bool) -> Status {
         let shared = self.current.lock().unwrap().clone();
         let error = shared.error.lock().unwrap().clone();
         let output = shared.device.lock().unwrap().clone();
         shared.visualize.store(visualize,Relaxed);
         let head = shared.wave_head.load(Relaxed) as usize;
-        let wave = if visualize { (0..WAVE_SAMPLES).map(|i| f32::from_bits(shared.wave[head.wrapping_add(i) % WAVE_SAMPLES].load(Relaxed))).collect() } else { Vec::new() };
+        let samples = (0..WAVE_SAMPLES).map(|i| f32::from_bits(shared.wave[head.wrapping_add(i) % WAVE_SAMPLES].load(Relaxed)));
+        let wave = if !visualize { Vec::new() } else if glow_only {
+            // A single RMS sample has the same energy as the full window for glowLevel.
+            let energy: f64 = samples.map(|v| f64::from(v) * f64::from(v)).sum();
+            vec![(energy / WAVE_SAMPLES as f64).sqrt() as f32]
+        } else { samples.collect() };
         Status { id:shared.active_id.load(Relaxed), transition:shared.transition.load(Relaxed),
             position:shared.position_ms.load(Relaxed) as f64 / 1000.0, paused:shared.paused.load(Relaxed),
             ended:shared.done.load(Relaxed),error,output,wave }
@@ -331,12 +339,15 @@ fn send(producer: &mut Producer<Frame>, shared: &Shared, frame: Frame) -> bool {
 fn fill(mut producer: Producer<Frame>, decoder: &Decoder, shared: &Shared, mut track: Track, rate: u32, mut offset: f64) -> Result<(), String> {
     let mut settings = shared.control.lock().unwrap().clone();
     let mut source = Reader::open(decoder,&track,offset,rate,settings.effects.speed)?;
-    let mut initial_frames = 0;
+    let mut initial_frames = 0_usize;
     for sequence in 0.. {
         let speed = settings.effects.speed.clamp(0.5,2.0);
         let mut processor = Processor::new(settings.effects.clone(),rate,track.replay_gain);
         let mut index = initial_frames;
-        let mut tail = VecDeque::new();
+        // The outgoing track, speed and origin stay fixed throughout this tail.
+        let position_at = |i: usize| offset + (i as f64 / rate as f64) * f64::from(speed);
+        let frame_at = |lr, i| Frame { lr, id:track.id as u64, sequence, ms:(position_at(i)*1000.0) as u64 };
+        let mut tail: VecDeque<[f32; 2]> = VecDeque::new();
         let mut tail_limit = 0;
         while let Some(lr) = source.frame()? {
             if shared.stop.load(Relaxed) { return Ok(()); }
@@ -348,24 +359,31 @@ fn fill(mut producer: Producer<Frame>, decoder: &Decoder, shared: &Shared, mut t
                     processor = Processor::new(settings.effects.clone(),rate,track.replay_gain);
                 }
                 tail_limit = if live.next.is_some() && track.duration > 0.0 &&
-                    offset + (index as f64 / rate as f64) * f64::from(speed) >= track.duration - f64::from(live.crossfade) * f64::from(speed) - 0.04 {
+                    position_at(index) >= track.duration - f64::from(live.crossfade) * f64::from(speed) - 0.04 {
                     (live.crossfade * rate as f32) as usize
                 } else { 0 };
             }
-            let position = offset + (index as f64 / rate as f64) * f64::from(speed);
-            let frame = Frame { lr:processor.frame(lr,position,track.duration),id:track.id as u64,sequence,ms:(position*1000.0) as u64 };
-            index += 1;
-            tail.push_back(frame);
-            while tail.len() > tail_limit {
-                if !send(&mut producer,shared,tail.pop_front().unwrap()) { return Ok(()); }
+            let lr = processor.frame(lr,position_at(index),track.duration);
+            if tail_limit == 0 && tail.is_empty() {
+                if !send(&mut producer,shared,frame_at(lr,index)) { return Ok(()); }
+            } else {
+                tail.push_back(lr);
+                while tail.len() > tail_limit {
+                    let oldest = index + 1 - tail.len();
+                    if !send(&mut producer,shared,frame_at(tail.pop_front().unwrap(),oldest)) { return Ok(()); }
+                }
             }
+            index += 1;
         }
         if !source.child.wait().map_err(|e| e.to_string())?.success() || index == 0 {
             return Err(format!("Could not decode {}",track.title));
         }
+        let tail_start = index - tail.len();
         let anticipated = { shared.control.lock().unwrap().next.take() };
         let Some(next) = anticipated else {
-            for frame in tail { if !send(&mut producer,shared,frame) { return Ok(()); } }
+            for (i,lr) in tail.into_iter().enumerate() {
+                if !send(&mut producer,shared,frame_at(lr,tail_start+i)) { return Ok(()); }
+            }
             return Ok(());
         };
         settings = shared.control.lock().unwrap().clone();
@@ -373,7 +391,8 @@ fn fill(mut producer: Producer<Frame>, decoder: &Decoder, shared: &Shared, mut t
         let length = tail.len().max(1) as f32;
         let mut incoming = Processor::new(settings.effects.clone(),rate,next.replay_gain);
         initial_frames = 0;
-        for (i, mut frame) in tail.into_iter().enumerate() {
+        for (i, outgoing) in tail.into_iter().enumerate() {
+            let mut frame = frame_at(outgoing,tail_start+i);
             if let Some(lr) = next_source.frame()? {
                 let blend = (i+1) as f32 / length;
                 let lr = incoming.frame(lr, i as f64 / rate as f64 * f64::from(settings.effects.speed), next.duration);
@@ -389,5 +408,43 @@ fn fill(mut producer: Producer<Frame>, decoder: &Decoder, shared: &Shared, mut t
         offset = 0.0;
     }
     Ok(())
+}
+
+#[test]
+fn crossfade_keeps_the_outgoing_clock_and_advances_the_successor() {
+    use std::path::PathBuf;
+    let decoder = Decoder::at(&PathBuf::from(std::env::var_os("AETHER_CODEC_DIR").unwrap()));
+    let dir = tempfile::tempdir().unwrap();
+    let raw = dir.path().join("constant.pcm");
+    let wav = dir.path().join("constant.wav");
+    std::fs::write(&raw,8192_i16.to_le_bytes().repeat(2 * 4800)).unwrap();
+    let status = crate::decoder::command(&decoder.ffmpeg)
+        .args(["-nostdin","-v","error","-f","s16le","-ar","48000","-ac","2","-i"])
+        .arg(raw).args(["-c:a","pcm_s16le"]).arg(&wav).status().unwrap();
+    assert!(status.success());
+    let mut first = decoder.probe(&wav).unwrap();
+    first.id = 1;
+    let mut second = first.clone();
+    second.id = 2;
+    for overlap in [0_usize,1200] {
+        let shared = Shared::new();
+        shared.control.lock().unwrap().next = Some(second.clone());
+        shared.control.lock().unwrap().crossfade = overlap as f32 / 48000.0;
+        let (producer,mut consumer) = RingBuffer::new(10000);
+        fill(producer,&decoder,&shared,first.clone(),48000,0.0).unwrap();
+        for i in 0..9600-overlap {
+            let frame = consumer.pop().unwrap();
+            let incoming = i >= 4800;
+            let index = if incoming { i - 4800 + overlap } else { i };
+            assert_eq!((frame.id,frame.sequence),if incoming { (2,1) } else { (1,0) });
+            assert_eq!(frame.ms,(index as f64 / 48000.0 * 1000.0) as u64);
+            let expected = if !incoming && i >= 4800-overlap {
+                let blend = (i+1-(4800-overlap)) as f32 / overlap as f32;
+                0.25 * ((1.0-blend).sqrt() + blend.sqrt())
+            } else { 0.25 };
+            assert!(frame.lr.iter().all(|sample| (sample-expected).abs() < 0.00001));
+        }
+        assert!(consumer.pop().is_err());
+    }
 }
 

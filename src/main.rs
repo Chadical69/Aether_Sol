@@ -94,7 +94,7 @@ fn init(app: State<App>) -> Cmd<Init> {
     let mut st = conn.prepare("SELECT id FROM favorites").map_err(error)?;
     let favorites = st.query_map([], |r| r.get(0)).map_err(error)?.collect::<rusqlite::Result<Vec<_>>>().map_err(error)?;
     Ok(Init { roots:library::roots(&conn).map_err(error)?, prefs:database::setting(&conn,"preferences").map_err(error)?,
-        session:database::setting(&conn,"session").map_err(error)?, playlists:playlist::list(&conn).map_err(error)?,
+        session:database::session(&conn).map_err(error)?, playlists:playlist::list(&conn).map_err(error)?,
         favorites, files:std::mem::take(&mut *app.files.lock().map_err(error)?), version:env!("CARGO_PKG_VERSION").into() })
 }
 
@@ -108,17 +108,18 @@ fn frontend_ready(app: tauri::AppHandle) {
 
 #[tauri::command]
 fn settings(app: State<App>, key: String, value: Value) -> Cmd<()> {
-    if !matches!(key.as_str(),"session"|"preferences") { return Err("Unknown setting".into()); }
+    if key == "session" { return database::save_session(&mut *app.db.lock().map_err(error)?,&value).map_err(error); }
+    if key != "preferences" { return Err("Unknown setting".into()); }
     database::put_setting(&*app.db.lock().map_err(error)?,&key,&value).map_err(error)
 }
 
 #[tauri::command]
-async fn browse(app: State<'_, App>, view: String, filter: String, text: String, sort: String, offset: u32) -> Cmd<Search> {
+async fn browse(app: State<'_, App>, view: String, filter: String, text: String, sort: String, offset: u32, preview: Option<bool>) -> Cmd<Search> {
     let db = app.db_path.clone();
     blocking(move || {
         let db = database::connect(&db).map_err(error)?;
         if view == "playlist" { return playlist::tracks(&db,filter.parse().map_err(error)?,&text,offset).map_err(error); }
-        database::query(&db,&view,&filter,&text,&sort,offset).map_err(error)
+        database::page(&db,&view,&filter,&text,&sort,offset,preview.unwrap_or(false)).map_err(error)
     }).await
 }
 
@@ -147,6 +148,11 @@ fn playlist_order(app: State<App>, id: i64, from: usize, to: Option<usize>) -> C
 fn get_track(app: State<App>, id: i64) -> Cmd<Track> { database::track(&*app.db.lock().map_err(error)?,id).map_err(error) }
 
 #[tauri::command]
+fn get_tracks(app: State<App>, ids: Vec<i64>) -> Cmd<Vec<Track>> {
+    database::queue_tracks(&*app.db.lock().map_err(error)?,&ids).map_err(error)
+}
+
+#[tauri::command]
 async fn art(app: State<'_, App>, id: i64) -> Cmd<Option<String>> {
     let decoder = app.decoder.clone();
     let db = app.db_path.clone();
@@ -157,7 +163,10 @@ async fn art(app: State<'_, App>, id: i64) -> Cmd<Option<String>> {
             None => decoder.artwork(&database::track(&conn,id).map_err(error)?)?,
         };
         let Some(kind) = image_kind(&bytes) else { return Ok(None); };
-        Ok(Some(format!("data:image/{kind};base64,{}",STANDARD.encode(bytes))))
+        let mut url = String::with_capacity(24 + bytes.len().div_ceil(3) * 4);
+        url.push_str(&format!("data:image/{kind};base64,"));
+        STANDARD.encode_string(bytes,&mut url);
+        Ok(Some(url))
     }).await
 }
 
@@ -462,7 +471,9 @@ fn volume(app: State<App>, value: f32) { app.engine.volume(value); }
 #[tauri::command]
 fn effects(app: State<App>, value: Effects, crossfade: f32) { app.engine.effects(value,crossfade); }
 #[tauri::command]
-fn playback(app: State<App>, visualize: bool) -> audio::Status { app.engine.status(visualize) }
+fn playback(app: State<App>, visualize: bool, glow: Option<bool>) -> audio::Status {
+    app.engine.display_status(visualize,glow.unwrap_or(false))
+}
 #[tauri::command]
 async fn devices() -> Cmd<Vec<audio::OutputChoice>> { blocking(|| Ok(audio::devices())).await }
 
@@ -555,7 +566,7 @@ pub fn main() {
                 stage_files(window.app_handle(),paths.iter().cloned());
             }
         });
-    let builder = builder.invoke_handler(tauri::generate_handler![init,pending_files,frontend_ready,settings,browse,groups,track_ids,playlist_order,get_track,art,set_artwork,file_dialog,add_root,remove_root,refresh,import_files,
+    let builder = builder.invoke_handler(tauri::generate_handler![init,pending_files,frontend_ready,settings,browse,groups,track_ids,playlist_order,get_track,get_tracks,art,set_artwork,file_dialog,add_root,remove_root,refresh,import_files,
             favorite,record,update_tags,find_metadata,apply_metadata,autoeq_file,find_lyrics,get_lyrics,save_lyrics,playlists,playlist_action,import_playlist,export_playlist,play,successor,pause,stop,volume,effects,
             playback,devices,window_mode,fullscreen,top,media::media_state]);
     builder.build(tauri::generate_context!()).expect("Failed to initialize Aether").run(|_app,_event| {

@@ -47,13 +47,23 @@ pub fn move_or_remove(conn: &mut Connection, id: i64, from: usize, to: Option<us
     let tx = conn.transaction()?;
     let rule: Option<String> = tx.query_row("SELECT rule FROM playlists WHERE id=?",[id],|r| r.get(0))?;
     if rule.is_some() { return Err("Smart playlists are populated by their search rule".into()); }
-    let mut tracks = ids(&tx,id)?;
-    if from >= tracks.len() || to.is_some_and(|target| target >= tracks.len()) { return Err("Playlist order has changed. Reload and try again.".into()); }
-    let track = tracks.remove(from);
-    if let Some(target) = to { tracks.insert(target,track); }
-    tx.execute("DELETE FROM playlist_tracks WHERE playlist=?", [id])?;
-    for (position, track) in tracks.iter().enumerate() {
-        tx.execute("INSERT INTO playlist_tracks VALUES(?,?,?)",params![id,position,track])?;
+    let target = to.unwrap_or(from);
+    let count = from.abs_diff(target).checked_add(1).ok_or("Invalid playlist position")?;
+    // Deleting a library track can leave gaps in the stored positions.
+    let entries = {
+        let mut stmt = tx.prepare("SELECT position,track FROM playlist_tracks WHERE playlist=? ORDER BY position LIMIT ? OFFSET ?")?;
+        let rows = stmt.query_map(params![id,count,from.min(target)], |r| Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?)))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    if entries.len() != count { return Err("Playlist order has changed. Reload and try again.".into()); }
+    if to.is_none() {
+        tx.execute("DELETE FROM playlist_tracks WHERE playlist=? AND position=?",params![id,entries[0].0])?;
+    } else if from != target {
+        let mut update = tx.prepare("UPDATE playlist_tracks SET track=? WHERE playlist=? AND position=?")?;
+        let shift = if from < target { 1 } else { count - 1 };
+        for (i, (position,_)) in entries.iter().enumerate() {
+            update.execute(params![entries[(i+shift)%count].1,id,position])?;
+        }
     }
     tx.commit()?;
     Ok(())
@@ -68,10 +78,10 @@ pub fn tracks(conn: &Connection, id: i64, filter: &str, offset: u32) -> Result<d
     let from = "FROM playlist_tracks p JOIN tracks t ON t.id=p.track WHERE p.playlist=?1 AND (?2='' OR p.track IN (SELECT rowid FROM search_index WHERE search_index MATCH ?3))";
     let search = if phrase.is_empty() { "\"aether-placeholder\"" } else { &phrase };
     let total = conn.query_row(&format!("SELECT count(*) {from}"), params![id,phrase,search], |row| row.get(0))?;
-    let mut stmt = conn.prepare(&format!("SELECT p.track {from} ORDER BY p.position LIMIT 150 OFFSET ?4"))?;
-    let rows = stmt.query_map(params![id,phrase,search,offset], |r| r.get::<_, i64>(0))?;
+    let mut stmt = conn.prepare(&format!("SELECT p.track,t.data {from} ORDER BY p.position LIMIT 150 OFFSET ?4"))?;
+    let mut rows = stmt.query(params![id,phrase,search,offset])?;
     let mut tracks: Vec<Track> = Vec::new();
-    for row in rows { tracks.push(database::track(conn, row?)?); }
+    while let Some(row) = rows.next()? { tracks.push(database::decode(row.get(0)?,&row.get::<_,String>(1)?)?); }
     Ok(database::Search { tracks,total })
 }
 
