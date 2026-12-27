@@ -37,7 +37,7 @@ const defaults = { theme:'midnight', accent:'#e4ab68', volume:0.8, device:null, 
   top:false, notifications:false, visual:'bars', metadata:'off', presets:{}, eqName:'Flat' };
 let prefs = {...defaults, fx:{...defaultFx}};
 const themeAccent = () => prefs.theme === 'aurora' ? '#8fd8b8' : prefs.accent;
-let roots = [], playlists = [], favorites = new Set(), devices = [];
+let roots = [], playlists = [], favorites = new Set(), devices;
 let track = null, position = 0, playing = false, running = false, draggingSeek = false;
 let queue = new Queue(), bufferedNext = -1, transition = 0, transportRevision = 0;
 let version = '', scanStatus = '', lyricText = '', timed = [], nowPanel = 'lyrics', mini = false, sleepTimer;
@@ -50,6 +50,8 @@ let saveTimer, searchTimer, toastTimer, lastSaved = 0, lastError = '';
 let mediaFingerprint = '';
 const tracks = new Map();
 const page = $('#main');
+const pageSize = 150; // Matches browse and get_tracks in database.rs.
+const pageOffset = index => Math.floor(Math.max(0,index)/pageSize)*pageSize;
 
 function toast(message) {
   $('#toast').textContent = message;
@@ -122,6 +124,8 @@ function sidebar() {
 }
 
 function go(view, filter = '', offset = 0) {
+  clearTimeout(searchTimer);
+  if (view !== 'search') $('#search').value = '';
   current = { view, filter:String(filter), offset };
   nav = nav.slice(0, navIndex + 1);
   nav.push(current);
@@ -130,6 +134,7 @@ function go(view, filter = '', offset = 0) {
   return render();
 }
 function stepNav(direction) {
+  clearTimeout(searchTimer);
   const target = navIndex + direction;
   if (target < 0 || target >= nav.length) return;
   navIndex = target;
@@ -159,26 +164,38 @@ function card(label, description, id, type, extra, glyph) {
 }
 function cards(items, compact = false) { return `<div class="cards${compact ? ' tight' : ''}">${items.join('')}</div>`; }
 function rows(items, scope = '', offset = 0) {
-  if (!items.length) return empty('No tracks to display','Browse your collection or add music to get started.','music');
+  if (!items.length) {
+    if (current.view === 'search') return empty('No matching tracks','Try a different title, artist or album.','search',button('Clear search','clear-search','close'));
+    if (current.view === 'playlist') return empty('No tracks in this playlist',scope ? 'Use Track actions to add songs.' : 'No songs match this smart playlist.','playlist');
+    const message = {
+      history:['No listening history yet','Tracks you play will appear here.','history'],
+      favorites:['No favorites yet','Select the heart beside a track to save it here.','heart'],
+      duplicates:['No possible duplicates','No tracks share the same title, artist and file size.','music']
+    }[current.view];
+    if (message) return empty(...message,button('Browse songs','browse-songs','music'));
+    return empty('No tracks to display','Add a music folder or open audio files.','music',button('Add folder','folders','folder'));
+  }
   return `<div class="track-list"><div class="track-row list-head" aria-hidden="true"><span></span><span>Title</span><span>Album</span><span>Time</span><span></span><span></span></div>${items.map((item,index) =>
-    `<div class="track-row" data-current="${item.id === track?.id}" ${scope ? `data-draggable="${scope}" data-index="${offset+index}"` : ''}>
-    <button class="row-cover" data-action="${scope === 'queue' ? 'queue-play' : 'play-row'}" data-id="${item.id}" data-index="${offset+index}" aria-label="Play ${esc(item.title)}">${art(item.id)}</button>
-    <button class="primary" draggable="true" data-action="${scope === 'queue' ? 'queue-play' : 'play-row'}" data-id="${item.id}" data-index="${offset+index}"><strong>${esc(item.title)}</strong><small>${esc(fallback(item.artist,'Unknown artist'))}</small></button>
-    <span class="album">${esc(fallback(item.album,'—'))}</span><time>${time(item.duration)}</time>
-    ${iconButton('Favorite','favorite','heart',`data-id="${item.id}" aria-pressed="${favorites.has(item.id)}"`)}
-    ${iconButton(scope === 'queue' ? 'Remove from queue' : 'Track actions',scope === 'queue' ? 'queue-remove' : 'track-actions',scope === 'queue' ? 'close' : 'more',`data-id="${item.id}" data-index="${offset+index}"`)}
+    `<div class="track-row" ${scope ? `data-draggable="${scope}" data-index="${offset+index}"` : ''}>
+    <button class="row-cover" data-action="${scope === 'queue' ? 'queue-play' : 'play-row'}" data-id="${item.id}" data-index="${offset+index}" aria-label="Play ${esc(item.title)}">${art(item.id)}<span class="cover-play">${icon('play')}</span></button>
+    <button class="primary" draggable="true" data-action="${scope === 'queue' ? 'queue-play' : 'play-row'}" data-id="${item.id}" data-index="${offset+index}" title="${esc([item.title,item.artist].filter(Boolean).join(' · '))}"><strong>${esc(item.title)}</strong><small>${esc(fallback(item.artist,'Unknown artist'))}</small></button>
+    <span class="album" title="${esc(item.album)}">${esc(fallback(item.album,'—'))}</span><time>${time(item.duration)}</time>
+    ${iconButton('Favorite '+item.title,'favorite','heart',`data-id="${item.id}" aria-pressed="${favorites.has(item.id)}"`)}
+    ${iconButton(scope === 'queue' ? 'Remove '+item.title+' from queue' : 'Track actions for '+item.title,scope === 'queue' ? 'queue-remove' : 'track-actions',scope === 'queue' ? 'close' : 'more',`data-id="${item.id}" data-index="${offset+index}"`)}
     </div>`).join('')}</div>`;
 }
-function pager(offset, total) {
-  if (total <= 150 && !offset) return '';
-  return `<div class="toolbar pager">${button('Previous page','page-back','left','soft',offset <= 0 ? 'disabled' : '')}<small>${offset+1}–${Math.min(offset+150,total)} of ${total}</small>${button('Next page','page-next','right','soft',offset+150 >= total ? 'disabled' : '')}</div>`;
+function pager(offset, total, more = false) {
+  if (total <= pageSize && !offset) return '';
+  const range = `${offset+1}–${Math.min(offset+pageSize,total)}`;
+  return `<div class="toolbar pager">${button('Previous page','page-back','left','soft',offset <= 0 ? 'disabled' : '')}<small>${range}${more ? '' : ' of '+total}</small>${button('Next page','page-next','right','soft',offset+pageSize >= total ? 'disabled' : '')}</div>`;
 }
 
-async function home() {
+async function home(pass) {
   const [newest, history, albums, liked] = await Promise.all([
     lookup('songs','','',0,'recent',true), lookup('history','','',0,sort,true),
     invoke('groups',{view:'recent_albums',limit:4,offset:0}), lookup('favorites','','',0,sort,true)
   ]);
+  if (pass !== revision) return;
   recentRows = newest.tracks;
   rowSource = { view:'songs',filter:'',text:'',sort:'recent' };
   const featured = albums.filter(group => group.name).map(group => card(group.name, fallback(group.subtitle,`${group.count} tracks`),group.id,'data-action="open-group"',attr('view','albums') + attr('group',group.key ?? group.name) + attr('group-title',group.name),'album'));
@@ -202,22 +219,28 @@ async function home() {
     (playlistCards.length ? section('Your playlists',link('All playlists','playlists'),cards(playlistCards,true)) : '');
 }
 
-async function browsePage() {
+async function browsePage(pass) {
   const {view, filter, offset} = current;
   if (['albums','artists','genres','folders'].includes(view) && !Object.hasOwn(current,'group')) {
-    const items = await invoke('groups',{view,limit:150,offset});
+    const items = await invoke('groups',{view,limit:pageSize+1,offset});
+    if (pass !== revision) return;
+    if (!items.length && offset) return paginate(-pageSize);
+    const more = items.length > pageSize;
+    if (more) items.pop();
     const names = items.map(group => {
       const name = view === 'folders' ? group.name.split(/[\\/]/).filter(Boolean).at(-1) : group.name;
       return card(fallback(name,'Unknown'),view === 'albums' && group.subtitle ? group.subtitle : `${group.count} tracks`,group.id,'data-action="open-group"',attr('view',view)+attr('group',group.key ?? group.name)+attr('group-title',name),views[view][1]);
     });
     return head(views[view][0],view === 'folders' ? `${roots.length} watched folders` : '',view === 'folders' ? button('Add folder','folders','folder') : '') +
-      (names.length ? cards(names) : empty('Nothing here yet','Add music to populate your library.',views[view][1])) + pager(offset,offset + names.length + (names.length === 150 ? 1 : 0));
+      (names.length ? cards(names) : empty('Nothing here yet','Add music to populate your library.',views[view][1])) + pager(offset,offset + names.length + Number(more),more);
   }
   const group = current.group ?? filter;
   const queryView = view === 'search' ? 'songs' : view;
   const text = view === 'search' ? filter : '';
-  const order = Object.hasOwn(current,'group') && view === 'albums' ? 'album' : sort;
+  const order = current.order ?? sort;
   const data = await lookup(queryView,group,text,offset,order);
+  if (pass !== revision) return;
+  if (offset && offset >= data.total) return paginate(pageOffset(data.total-1)-offset);
   recentRows = data.tracks;
   rowSource = {view:queryView,filter:group,text,sort:order};
   const count = `${data.total.toLocaleString()} ${data.total === 1 ? 'track' : 'tracks'}`;
@@ -231,13 +254,16 @@ async function browsePage() {
     tools += button('Export','export-playlist','download') + button('Edit','edit-playlist','more');
   } else if (!['history'].includes(view)) {
     tools += '<select id="sort" aria-label="Sort tracks">' + [['recent','Recently added'],['title','Title'],['artist','Artist'],['album','Album'],['duration','Duration']]
-      .map(([v,label]) => `<option value="${v}"${sort === v ? ' selected' : ''}>${label}</option>`).join('') + '</select>';
+      .map(([v,label]) => `<option value="${v}"${order === v ? ' selected' : ''}>${label}</option>`).join('') + '</select>';
   }
   return head(view === 'search' ? `Results for “${filter}”` : title,count,tools) + rows(data.tracks,scope,offset) + pager(offset,data.total);
 }
 
 function openGroup(view, group, groupTitle = group) {
+  clearTimeout(searchTimer);
+  $('#search').value = '';
   current = {view,filter:'',group,groupTitle,offset:0};
+  if (view === 'albums') current.order = 'album';
   nav = nav.slice(0,navIndex+1);
   nav.push(current);
   navIndex++;
@@ -259,12 +285,17 @@ async function queueTracks(ids) {
   return ids.map(id => page.get(id));
 }
 async function queueRows() {
-  const ids = queue.items.slice(current.offset,current.offset+150);
+  const ids = queue.items.slice(current.offset,current.offset+pageSize);
   const items = await queueTracks(ids);
   return items.map((item,i) => item || {id:ids[i],title:'Unavailable track',artist:'',album:'',duration:0});
 }
 async function queuePage() {
-  return head('Queue',`${queue.items.length} tracks · Drag the album column to reorder`,button('Clear queue','clear-queue','close')) +
+  const count = queue.items.length;
+  if (current.offset && current.offset >= count) return paginate(pageOffset(count-1)-current.offset);
+  if (!count) return head('Queue','') + empty('Your queue is empty','Play a track or add songs using Track actions.','queue',button('Browse songs','browse-songs','music'));
+  const summary = count === 1 ? '1 track' : `${count.toLocaleString()} tracks · Drag an album name to reorder`;
+  const jump = track && queue.current === track.id ? button('Current track','show-current','visual') : '';
+  return head('Queue',summary,jump + button('Clear queue','clear-queue','close')) +
     rows(await queueRows(),'queue',current.offset) + pager(current.offset,queue.items.length);
 }
 let pendingLyrics;
@@ -373,7 +404,7 @@ async function nowPage() {
   }
   if (nowPanel === 'info') details = `<dl class="track-info"><dt>Album</dt><dd>${esc(fallback(item.album,'Unknown album'))}</dd>${[['Album artist',item.album_artist],['Year',item.year],['Genre',item.genre],['File',item.path]].filter(([,value]) => value).map(([label,value]) => `<dt>${label}</dt><dd>${esc(value)}</dd>`).join('')}</dl><div class="toolbar">${button('Edit tags','edit-tags','more','soft',attr('id',item.id))}${button('Replace artwork','change-art','album','soft',attr('id',item.id))}</div>`;
   const visual = prefs.visual === 'off' ? '' : '<div class="visual-frame"><canvas id="visual" aria-hidden="true"></canvas></div>';
-  return `<section class="now"><div class="now-cover">${art(item.id,'album')}</div><div class="now-content"><p class="eyebrow">Now playing</p><h1>${esc(item.title)}</h1><p class="artist">${esc(fallback(item.artist,'Unknown artist'))}</p><div class="details">${codecDetails(item)}</div>${visual}<div class="segment" aria-label="Now playing panels">${controls}</div><div class="now-panel">${details}</div></div></section>`;
+  return `<section class="now" aria-label="Now playing"><div class="now-cover">${art(item.id,'album')}</div><div class="now-content"><h1>${esc(item.title)}</h1><p class="artist">${esc(fallback(item.artist,'Unknown artist'))}</p><div class="details">${codecDetails(item)}</div>${visual}<div class="segment" role="group" aria-label="Now playing panels">${controls}</div><div class="now-panel">${details}</div></div></section>`;
 }
 
 const opt = (id,label,selected) => `<option value="${esc(id)}"${String(selected) === String(id) ? ' selected' : ''}>${esc(label)}</option>`;
@@ -409,6 +440,7 @@ function equalizerControls() {
     tools + '<input type="file" id="eq-file" accept=".txt,.eq,text/plain" hidden aria-label="Equalizer preset file">' + browser);
 }
 function outputControls() {
+  if (!devices) return '<p class="muted" role="status">Checking audio devices…</p>';
   const selected = devices.find(d => d.index === prefs.device);
   const options = devices.map(d => [d.index ?? '',(d.index === null ? 'System default - ' : '') + d.name + (d.hi_res ? ' (Hi-Res)' : '')]);
   if (!devices.some(d => d.index === null)) options.unshift(['','System default']);
@@ -490,12 +522,12 @@ async function render() {
   if (immersive) html = listeningView();
   else if (mini) {
     html = track ? '<div id="lyrics-tab">' + lyricDisplay() + '</div>' : head('Mini-player','Select a track in your library.');
-  } else if (view === 'home') html = await home();
+  } else if (view === 'home') html = await home(pass);
   else if (view === 'settings') html = settingsPage();
   else if (view === 'playlists') html = playlistPage();
   else if (view === 'now') html = await nowPage();
   else if (view === 'queue') html = await queuePage();
-  else html = await browsePage();
+  else html = await browsePage(pass);
   if (pass !== revision) return;
   const lyricScroll = followLyrics ? 0 : $('#lyrics')?.scrollTop || 0;
   const previousView = page.dataset.view;
@@ -519,8 +551,15 @@ function applyTheme() {
   document.documentElement.dataset.theme = prefs.theme;
   const accent = themeAccent();
   document.documentElement.style.setProperty('--accent',accent);
-  const rgb = accent.match(/[a-f\d]{2}/gi)?.map(part => parseInt(part,16)) || [228,171,104];
-  document.documentElement.style.setProperty('--ink',rgb[0]*.299 + rgb[1]*.587 + rgb[2]*.114 > 135 ? '#20140a' : '#fff8ed');
+  const [r,g,b] = accent.match(/[a-f\d]{2}/gi).map(part => {
+    const value = parseInt(part,16)/255;
+    return value <= .04045 ? value/12.92 : ((value+.055)/1.055)**2.4;
+  });
+  const light = .2126*r + .7152*g + .0722*b;
+  const style = document.documentElement.style;
+  style.setProperty('--ink',light > .179 ? '#000' : '#fff');
+  style.setProperty('--progress',(prefs.theme === 'light' ? light > .18 : light < .22) ? 'var(--accent-text)' : accent);
+  document.documentElement.classList.toggle('dark-accent',light < .30);
   const picker = $('[data-pref=accent]');
   if (picker) {
     picker.value = accent;
@@ -548,6 +587,7 @@ function paintPosition(value) {
 }
 
 function updateTransport() {
+  document.body.classList.toggle('playing',playing);
   if (!playing) $('.listening')?.style.removeProperty('--signal');
   $('#bar-title').textContent = track?.title || 'Nothing playing';
   $('#bar-artist').textContent = track?.artist || (track ? 'Unknown artist' : 'Choose music from your library');
@@ -591,7 +631,21 @@ function updateTransport() {
   if (!draggingSeek) paintPosition(position);
   syncLyrics();
   paintRange($('#volume'));
-  $$('[data-current]',page).forEach(row => { row.dataset.current = String(Number(row.querySelector('[data-id]')?.dataset.id) === track?.id); });
+  const index = page.dataset.view === 'queue' ? `[data-index="${queue.index}"]` : '';
+  const active = track ? $$(`.track-row .primary[data-id="${track.id}"]${index}`,page) : [];
+  for (const row of $$('.track-row[data-current=true]',page)) {
+    const primary = $('.primary',row);
+    if (active.includes(primary)) continue;
+    row.removeAttribute('data-current');
+    primary.removeAttribute('aria-current');
+    $('.signal',row)?.remove();
+  }
+  for (const primary of active) {
+    if (primary.hasAttribute('aria-current')) continue;
+    primary.closest('.track-row').dataset.current = 'true';
+    primary.setAttribute('aria-current','true');
+    primary.insertAdjacentHTML('afterbegin','<span class="signal" aria-hidden="true"><span></span><span></span><span></span></span>');
+  }
   syncMedia();
 }
 
@@ -933,9 +987,9 @@ async function downloadLyrics(node) {
 }
 
 async function openSettings(focus = '') {
-  devices = await invoke('devices');
   await go('settings');
   if (focus) $('[data-setting="' + focus + '"]')?.scrollIntoView({block:'center'});
+  await actions['refresh-devices']();
 }
 
 function selectEqualizer(preset) {
@@ -1011,9 +1065,13 @@ async function browseAutoEq(node) {
 const actions = {
   fullscreen: toggleFullscreen,
   'refresh-devices': async () => {
-    devices = await invoke('devices');
-    const controls = $('#devices');
-    if (controls) controls.innerHTML = outputControls();
+    try {
+      devices = await invoke('devices');
+    } finally {
+      devices ??= [];
+      const controls = $('#devices');
+      if (controls) controls.innerHTML = outputControls();
+    }
   },
   back: () => stepNav(-1), forward: () => stepNav(1), 'browse-songs': () => go('songs'),
   toggle, next: () => next(), previous,
@@ -1022,6 +1080,14 @@ const actions = {
   'play-library': () => recentRows.length && playRows(recentRows[0].id,0),
   'play-row': node => playRows(Number(node.dataset.id),Number(node.dataset.index)),
   'queue-play': node => openIndex(Number(node.dataset.index)),
+  'show-current': async () => {
+    const offset = pageOffset(queue.index);
+    if (current.offset !== offset) await paginate(offset-current.offset);
+    const button = $('.track-row[data-current=true] .primary',page);
+    button?.focus({preventScroll:true});
+    button?.scrollIntoView({block:'center'});
+  },
+  'clear-search': () => stepNav(-1),
   'queue-remove': async node => { const index = Number(node.dataset.index); if (index === queue.index) { await invoke('stop'); running = false; playing = false; track = null; position = 0; } queue.remove(index); await refreshQueue(); },
   'clear-queue': async () => { queue.set([],-1); track = null; playing = false; running = false; position = 0; ++transportRevision; await invoke('stop'); await refreshQueue(); },
   favorite: async node => {
@@ -1037,7 +1103,7 @@ const actions = {
     }
   },
   'open-group': node => openGroup(node.dataset.view,node.dataset.group,node.dataset.groupTitle),
-  'page-back': () => paginate(-150), 'page-next': () => paginate(150),
+  'page-back': () => paginate(-pageSize), 'page-next': () => paginate(pageSize),
   folders: async () => { for (const path of await invoke('file_dialog',{kind:'folders'})) { roots = await invoke('add_root',{path}); } await render(); },
   files: async () => importFiles(await invoke('file_dialog',{kind:'audio'}),true),
   refresh: async () => { await invoke('refresh'); toast('Library refresh requested'); },
@@ -1048,7 +1114,11 @@ const actions = {
   'track-actions': node => trackActions(Number(node.dataset.id),Number(node.dataset.index)),
   'edit-tags': node => editTags(Number(node.dataset.id)),
   'change-art': node => changeArtwork(Number(node.dataset.id)),
-  'now-panel': async node => { nowPanel = node.dataset.panel; await render(); },
+  'now-panel': async node => {
+    nowPanel = node.dataset.panel;
+    await render();
+    $('.segment [aria-pressed=true]')?.focus({preventScroll:true});
+  },
   'download-lyrics': downloadLyrics,
   'edit-lyrics': async () => {
     const id = track.id;
@@ -1110,7 +1180,6 @@ document.addEventListener('click', event => {
   }
   if (node.dataset.action) { const action = actions[node.dataset.action]; if (action) run(() => action(node)); return; }
   if (node.dataset.view) {
-    $('#search').value = '';
     run(() => node.dataset.view === 'settings' ? openSettings() : go(node.dataset.view,node.dataset.filter));
   }
 });
@@ -1165,8 +1234,20 @@ document.addEventListener('keydown', event => {
     if (!event.repeat) run(toggleFullscreen);
     return;
   }
-  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); $('#search').focus(); return; }
-  if (event.key === 'Escape' && document.activeElement === $('#search')) { $('#search').blur(); return; }
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k' && !$('#dialog').open && !mini && !immersive) {
+    event.preventDefault();
+    $('#search').focus();
+    $('#search').select();
+    return;
+  }
+  if (event.key === 'Escape' && document.activeElement === $('#search')) {
+    event.preventDefault();
+    clearTimeout(searchTimer);
+    $('#search').value = '';
+    $('#search').blur();
+    if (current.view === 'search') run(() => stepNav(-1));
+    return;
+  }
   if (event.repeat || $('#dialog').open || event.target.closest('button,input,select,textarea,[contenteditable]')) return;
   if (event.code === 'Space') { event.preventDefault(); run(toggle); }
   if (event.key === 'ArrowLeft' && event.altKey) run(previous);
@@ -1223,7 +1304,13 @@ page.addEventListener('change',event => run(async () => {
   }
   const key = node.dataset.pref;
   const fx = node.dataset.fx;
-  if (node.id === 'sort') { sort = node.value; await paginate(-current.offset); return; }
+  if (node.id === 'sort') {
+    if (current.order) current.order = node.value;
+    else sort = node.value;
+    await paginate(-current.offset);
+    $('#sort')?.focus();
+    return;
+  }
   if (!key && !fx && node.dataset.band === undefined) return;
   if (key) prefs[key] = node.type === 'checkbox' ? node.checked : ['device','rate','crossfade'].includes(key) ?
     (node.value === '' ? null : Number(node.value)) : node.value;
@@ -1281,7 +1368,11 @@ page.addEventListener('keydown',event => {
   const target = event.key === 'ArrowUp' ? row?.previousElementSibling : row?.nextElementSibling;
   if (!target?.dataset.draggable) return;
   event.preventDefault();
-  reorder(row.dataset.draggable,Number(row.dataset.index),Number(target.dataset.index));
+  const index = Number(target.dataset.index);
+  const kind = row.dataset.draggable;
+  reorder(kind,Number(row.dataset.index),index).then(() => {
+    $(`[data-draggable="${kind}"][data-index="${index}"] .primary`,page)?.focus();
+  });
 });
 
 async function start() {

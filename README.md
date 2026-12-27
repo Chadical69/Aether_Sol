@@ -1,6 +1,8 @@
 # Aether
 
-Aether is an offline-first desktop music player for local collections. Browse an artwork-led library, build playlists, and listen through a native Rust audio engine in a Tauri desktop app. The 1.0.0 source includes synchronized lyrics, a lyrics mini-player, fullscreen listening mode, equalizer, and optional Hi-Res audio output detection.
+Aether is an offline-first desktop music player for local collections. Browse an artwork-led library, build playlists, and listen through a native Rust audio engine in a Tauri desktop app.
+
+[What's new in Aether 1.2.0](RELEASE_NOTES_1.2.0.md)
 
 ## Features
 
@@ -49,7 +51,7 @@ Example Windows commands from the project root:
 $env:AETHER_CODEC_DIR = (Resolve-Path vendor/runtime).Path
 cargo generate-lockfile # Only when a fresh checkout has no Cargo.lock
 cargo test --locked --release
-node --test tests/queue.test.mjs tests/visualizer.test.mjs tests/lyrics-eq.test.mjs
+node --test tests/*.test.mjs
 npx --yes --package '@tauri-apps/cli@2.9.6' tauri build --target x86_64-pc-windows-msvc --bundles nsis -- --locked
 ```
 
